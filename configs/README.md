@@ -284,14 +284,14 @@ Examples:
 The `model` block is fully hierarchical: `dims`, `norm`, `embedding`,
 `positional_encoding`/`positional_encoding_parameters`, `attention`, `moe`,
 `bitnet`, `mixture_of_depths`, `ssmax`, `numerics`, `ffn`, `classification_head`,
-`mhc`, and `residuals`. Flat `model.*` feature keys are no longer accepted.
+`loop`, `mhc`, and `residuals`. Flat `model.*` feature keys are no longer accepted.
 
 #### model.dims
 
 - `vocab_size`: vocabulary size.
 - `hidden_size`: hidden dimension.
 - `num_layers`: physical layers.
-- `num_loops`: logical loops.
+- `num_loops`: logical loops; with a partial loop (`model.loop`) only the middle block is iterated this many times.
 - `num_heads`: attention heads.
 - `num_kv_heads`: key-value heads for GQA (also used by `msa`/`sparda`/`lsa`).
 - `dropout`: global dropout.
@@ -419,8 +419,14 @@ accept `null` (= derive from `hidden_size` / `num_heads`).
 - `num_labels`: number of classes.
 - `pooling_mode`: `cls` or `gap`.
 
-#### model.mhc / model.residuals
+#### model.loop / model.mhc / model.residuals
 
+- `loop`: partial-loop structure (GLM-5.4 Loop Transformer). `begin_layers`
+  (prelude, default 0), `end_layers` (coda, default 0), `damp_gates` (per-cycle
+  per-token sigmoid gate on the core update, default false; needs
+  `dims.num_loops >= 2`). `begin + end < num_layers`; incompatible with
+  `mhc.hyperloop`. Example: `configs/examples/decoder_glm_5_4_loop.yaml`;
+  preset: `configs/glm_5_4.yaml`.
 - `mhc`: `enabled`, `expansion_rate`, `sinkhorn_iters`, `gating_init`,
   `checkpoint`, `full_prec_under_bitnet`, `hyperloop*`.
 - `residuals`: `type`, `full_attn.*`, `block_attn.*`, `mhc_stream_mode`,
@@ -530,6 +536,26 @@ accept `null` (= derive from `hidden_size` / `num_heads`).
 - `model.attention.sparda.block_size`: KV block size for `sparda` (default 128).
 - `model.attention.sparda.topk_blocks`: blocks selected per GQA group (default 16).
 - `model.attention.sparda.forecast_dim`: Forecast projection dim (default 64).
+
+### DeepSeek Sparse Attention (model.attention.dsa)
+
+- `model.attention.dsa.latent_rank`: joint KV latent rank `c_KV` (default `hidden_size // 2`; GLM-5.4: 512).
+- `model.attention.dsa.q_lora_rank`: query LoRA bottleneck, also feeds the indexer (default `hidden_size // 3`; GLM-5.4: 2048).
+- `model.attention.dsa.num_heads`: attention heads; overrides `dims.num_heads`.
+- `model.attention.dsa.qk_nope_head_dim`: non-positional key/query slice width (default 128; GLM-5.4: 192).
+- `model.attention.dsa.qk_rope_head_dim`: rotary slice width; rotary frequencies use this width (default 64).
+- `model.attention.dsa.v_head_dim`: value slice width (default 128; GLM-5.4: 256).
+- `model.attention.dsa.index_n_heads`: lightning-indexer heads (default 32).
+- `model.attention.dsa.index_head_dim`: indexer head width (default 128).
+- `model.attention.dsa.index_topk`: top-k token budget per query, clamped to T (default 2048; with `index_topk >= T` the layer is dense MLA).
+- `model.attention.dsa.indexer_group_size`: cross-layer shared-indexer group, 1 full + (g-1) shared (default 1; GLM-5.4: 4).
+- `model.attention.dsa.indexer_freeze`: run the indexer under `no_grad` (default true).
+- `model.attention.dsa.kl_loss_weight`: KL alignment loss weight, exposed as `last_kl_alignment_loss` (default 0.0).
+
+`dsa` rotates only the rope slice (frequencies built for `qk_rope_head_dim`),
+uses the shared positional encoding (`use_pe.dsa_use_pe`), falls back to the
+full-recompute path under the KV cache in v1, and shares one top-k selection
+within each consecutive group of `g` `dsa` layers.
 
 ### Latent Sparse Attention (model.attention.lsa)
 
@@ -691,6 +717,7 @@ Autoregressive decoder examples are available in `configs/examples/`:
 - `decoder_gpt_like.yaml` — GPT-style stacked causal transformer blocks.
 - `decoder_llama_like.yaml` — LLaMA-inspired causal stack (`silu`, `rope`).
 - `decoder_retnet_mamba_like.yaml` — hybrid RetNet + Mamba causal decoder.
+- `decoder_glm_5_4_loop.yaml` — tiny GLM-5.4 Loop Transformer (prelude / looped core x2 / coda, damp gates, DSA on MLA, fine-grained MoE); the full-size preset is `configs/glm_5_4.yaml`.
 
 You can also run the named decoder preset directly:
 

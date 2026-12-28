@@ -1,0 +1,165 @@
+\section{Loop Transformers and DeepSeek Sparse Attention}
+\label{sec:annex-loop}
+
+This appendix documents the \emph{Loop Transformer} partition and damp gates
+introduced by \textbf{GLM-5.4} \citep{glm54_blog_2026} on top of the GLM-5
+base \citep{glm5report2026}, and the \textbf{DeepSeek Sparse Attention (DSA)}
+mixer (\texttt{dsa}) that couples an MLA trunk with a lightning indexer and
+cross-layer shared indexer groups \citep{deepseekv32_2025,crosslayer_topk_2026}.
+The implementation lives in \path{src/model/frankenstein_encoder.py}
+(\texttt{model.loop}) and \path{src/model/attention/sparse/dsa.py} (\texttt{dsa}).
+
+\subsection{Partial loop: prelude, looped core, coda}
+
+A looped transformer applies a shared block of weights several times so that
+depth grows without parameters \citep{yang_looped_2024}. GLM-5.4 converts a
+pre-trained 78-layer GLM-5 backbone into a Loop Transformer by looping only
+its middle 28 layers twice: 26 leading layers (the \emph{prelude}) and 24
+trailing layers (the \emph{coda}) run exactly once, while the middle block
+runs $k = 2$ times with shared weights. The number of layer passes is
+\begin{equation}
+L_{\text{logical}} \;=\; n + (k - 1)\,\bigl(n - b - e\bigr),
+\qquad n=78,\; k=2,\; b=26,\; e=24,
+\end{equation}
+which gives $78 + 1 \cdot 28 = 106$ passes ($+36\%$ compute per token with no
+extra parameters). The configuration block is
+\texttt{model.loop}:
+\begin{itemize}[leftmargin=*]
+    \item \texttt{loop.begin\_layers} ($b$, default 0): prelude layers, run once;
+    \item \texttt{loop.end\_layers} ($e$, default 0): coda layers, run once;
+    \item \texttt{dims.num\_loops} ($k$): number of core iterations.
+\end{itemize}
+With $b = e = 0$ the whole stack is looped, recovering the legacy
+\texttt{num\_loops} recursion bit-identically when damp gates are off.
+Validation requires $b + e < n$, $k \ge 2$ whenever $b$, $e$ or damp gates
+are set, and rejects the combination with \texttt{mhc.hyperloop} (which owns
+its own begin/end split). The partition is implemented for the text
+encoder/decoder; the ViT and audio classes reject $b, e > 0$.
+
+\subsection{Gated progressive updates (damp gates)}
+
+Overwriting the residual stream wholesale across iterations makes activation
+norms blow up because downstream layers receive representations outside the
+scale they were trained on. GLM-5.4 adds one independent per-token gate per
+iteration (\texttt{model.loop.damp\_gates: true}); the looped block writes its
+candidate update back proportionally instead of wholesale:
+\begin{equation}
+x^{(c+1)} \;=\; x^{(c)} + \sigma\!\bigl(W_c\,x^{(c)} + b_c\bigr) \odot
+\bigl(\mathcal{F}_{\text{core}}(x^{(c)}) - x^{(c)}\bigr),
+\qquad c = 0,\dots,k-1,
+\end{equation}
+where $\mathcal{F}_{\text{core}}$ is the shared middle block,
+$U_c = \operatorname{Linear}(\text{hidden}, \text{hidden})$ adds one
+$W_c \in \mathbb{R}^{H\times H}$ and bias $b_c \in \mathbb{R}^H$ per cycle,
+and $\odot$ is element-wise. After training the gates settle into a division
+of labour: pass~1 writes conservatively (keeping scales stable while it
+builds global context) and pass~2 opens the gate and writes full updates; the
+gates also read token difficulty. The parameter overhead is
+$k\,H\,(H+1)$ ($75\,497\,472$ at $H = 6144$, $k = 2$). The gates are plain
+fp32 \texttt{nn.Linear} layers (never BitNet-quantised) and are categorised
+under the \texttt{residual} parameter block.
+
+\subsection{Hybrid KV cache and sparse index reuse (reference recipe)}
+
+The GLM-5.4 report describes two further inference-side fixes that keep the
+loop affordable at 1M context: (i) a \emph{hybrid KV cache}, where pass~1
+keeps its sparse (DSA top-$k$) KV and pass~2 receives only its own sliding
+window of newly generated KV (\texttt{loop\_swa\_window = 128}), attending to
+both streams at the same positions; and (ii) \emph{sparse index reuse},
+where pass~2 reuses the indexer top-$k$ indices produced by pass~1 instead of
+recomputing them. This codebase implements the loop topology and the damp
+gates; the hybrid cross-cycle KV cache and the cross-cycle index reuse are
+documented as a known limitation (each logical layer keeps its own cache slot,
+keyed by the logical layer index).
+
+\subsection{DeepSeek Sparse Attention (DSA)}
+
+DSA \citep{deepseekv32_2025} keeps the Multi-Head Latent Attention trunk of
+DeepSeek-V2/V3 \citep{deepseek2024v2} and adds a lightweight \emph{lightning
+indexer} that selects which keys each query attends to. Per token $x$:
+\begin{align}
+q_{\text{resid}} &= \operatorname{RMSNorm}\!\bigl(W_{DQ}\,x\bigr), &
+q &= W_{UQ}\,q_{\text{resid}}, \\
+c_{KV},\; k_{\text{rope}} &= \operatorname{split}\!\bigl(W_{DKV}\,x\bigr), &
+c_{KV} &\leftarrow \operatorname{RMSNorm}(c_{KV}), \\
+k_{\text{nope}},\; v &= \operatorname{split}\!\bigl(W_{UKV}\,c_{KV}\bigr), &
+k &= \bigl[k_{\text{nope}},\; \operatorname{expand}(k_{\text{rope}})\bigr].
+\end{align}
+RoPE is applied only to the $d_{\text{rope}} = 64$ slice of $q$ and
+$k_{\text{rope}}$; the frequencies are computed over $d_{\text{rope}}$ (not
+over the model-wide head width). The indexer owns its own projections
+$W^{I}_{Q}: r_q \to n_i d_i$, $W^{I}_{K}: H \to d_i$ with a LayerNorm over
+$d_i$, and a per-query weight vector $w = W^{I}_{W} x \in \mathbb{R}^{n_i}$.
+Its relevance score is
+\begin{equation}
+I_{t,s} \;=\; \sum_{h=1}^{n_i} w_{t,h}\,
+\operatorname{ReLU}\!\left(\frac{q^{I}_{t,h}\cdot k^{I}_{s}}{\sqrt{d_i}}\right),
+\qquad
+J_t \;=\; \operatorname{TopK}_{s \le t}\bigl(I_{t,s},\, k_{\text{idx}}\bigr),
+\end{equation}
+and the main softmax attention is restricted to the selected keys $J_t$ (plus
+the query's own position). With $k_{\text{idx}} \ge T$ every causal key is
+selected and the layer reduces to dense causal MLA. The indexer runs under
+\texttt{torch.no\_grad()} by default (\texttt{indexer\_freeze: true}); the
+optional KL alignment loss
+$\mathrm{KL}\bigl(p_{\text{main}} \,\|\, \operatorname{softmax}(I)\bigr)$
+weighted by \texttt{kl\_loss\_weight} is exposed as
+\texttt{last\_kl\_alignment\_loss} (same contract as \texttt{msa}).
+
+\paragraph{Cross-layer shared indexer groups.}
+Following \citep{crosslayer_topk_2026}, a group of $g$ consecutive
+\texttt{dsa} layers shares one top-$k$ selection: the first layer of the group
+runs the indexer (\emph{full}) and the remaining $g-1$ (\emph{shared}) reuse
+its indices through the per-forward layer context threaded by
+\texttt{HybridLayer}. GLM-5.4 uses $g = 4$ (layers 0--2 full, then one full
++ three shared repeating); a non-\texttt{dsa} layer resets the group.
+
+\subsection{GLM-5.4 configuration and integration}
+
+\begin{table}[H]
+\centering
+\small
+\caption{GLM-5.4 (\texttt{glm\_loop\_text}) hyper-parameters and their
+\texttt{configs/glm\_5\_4.yaml} mapping.}
+\label{tab:glm54-config}
+\begin{tabular}{lll}
+\toprule
+Group & GLM-5.4 & YAML \\
+\midrule
+Dimensions & $H = 6144$, $n = 78$, $n_H = 64$, $V = 154\,880$ & \texttt{dims.*} \\
+Loop & 26 / 28 $\times 2$ / 24, damp gates & \texttt{loop.begin\_layers}, \texttt{loop.end\_layers}, \texttt{dims.num\_loops}, \texttt{loop.damp\_gates} \\
+Loop & \texttt{loop\_swa\_window = 128} & not implemented (limitation) \\
+MLA & $r_q = 2048$, $r_{KV} = 512$, $d_{\text{nope}} = 192$, $d_{\text{rope}} = 64$, $d_v = 256$ & \texttt{attention.dsa.*} \\
+Indexer & $n_i = 32$, $d_i = 128$, $k_{\text{idx}} = 2048$, group 4 & \texttt{attention.dsa.index\_*} \\
+MoE & 256 routed + 1 shared, top-8, width 2048 & \texttt{moe.*} \\
+MoE rules & sigmoid, \texttt{noaux\_tc}, $g = 2.5$, 3 dense layers & \texttt{moe.router/balancing/layout} \\
+FFN & dense width $12\,288$, SwiGLU & \texttt{ffn.*} \\
+Norm / PE & RMSNorm $\varepsilon = 10^{-5}$; RoPE $\theta = 8\times 10^{6}$ & \texttt{norm.eps}, \texttt{rope.base} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Parameter inventory per \texttt{dsa} layer.}
+With $H$, $r_q$, $r_{KV}$, $n_H$, $d_{\text{nope}}$, $d_{\text{rope}}$,
+$d_v$, $n_i$, $d_i$:
+\begin{align*}
+P_{\text{trunk}} &= H r_q + r_q + r_q n_H (d_{\text{nope}} + d_{\text{rope}})
+ + H (r_{KV} + d_{\text{rope}}) + r_{KV}
+ + r_{KV} n_H (d_{\text{nope}} + d_v) + n_H d_v H,\\
+P_{\text{indexer}} &= r_q n_i d_i + H d_i + 2 d_i + H n_i
+ \qquad\text{(full layers only).}
+\end{align*}
+At GLM-5.4 widths this is $165\,022\,208 + 9\,371\,904 = 174\,394\,112$
+parameters per full layer (shared layers carry the trunk only).
+
+\paragraph{Codebase mapping.} Examples:
+\path{configs/glm_5_4.yaml} (750B preset) and
+\path{configs/examples/decoder_glm_5_4_loop.yaml} (tiny smoke-tested
+decoder). Schema keys: \texttt{model.loop.*} and
+\texttt{attention.dsa.*}; the registry spec declares
+\texttt{dsa} with a latent-KV \texttt{CacheSpec} whose incremental branch is
+not yet implemented (the layer falls back to the full-recompute path, D5).
+Limitations: no hybrid loop KV cache or cross-cycle index reuse; the RoPE
+slice uses the repository's non-interleaved pairing
+(\texttt{rope\_interleave} is not modelled); MTP, the vision tower and MXFP8
+are out of scope.

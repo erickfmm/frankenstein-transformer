@@ -22,7 +22,7 @@ load.
 
 | Dimension | Count | Defined in |
 |---|---:|---|
-| `model.dims.layer_pattern` values | **55** (54 concrete mixers + `mamba`) | `src/schema/_model/_dims.yaml` |
+| `model.dims.layer_pattern` values | **57** (56 concrete mixers + `mamba`) | `src/schema/_model/_dims.yaml` |
 | Optimizer families | **38** | `src/schema/_optimizer.yaml` |
 | Normalization types | **6** | `src/schema/_model/_norm.yaml` |
 | Positional encodings | **12** (11 active + `none`) | `src/schema/_model/_positional_encoding.yaml` |
@@ -35,7 +35,7 @@ load.
 | Deployment formats | **4** | `src/cli.py` (`deploy --format`) |
 
 > The schema enums are the executable contract for code. The README census
-> reports the same numbers: 55 `layer_pattern` values (including the `mamba`
+> reports the same numbers: 57 `layer_pattern` values (including the `mamba`
 > placeholder) and 12 positional encodings (11 active + `none`). The
 > mathematical definitions stay in the paper; this document tracks what is
 > actually wired up.
@@ -79,7 +79,7 @@ The YAML file is the single source of truth for model/training settings.
 | `src/model/residuals/**` | Residual strategies + factory |
 | `src/model/moe/**` | MoE router scoring, load balancing, experts, shared experts, LatentMoE, hash layers |
 | `src/model/numerics.py` | Fixed softmax / cross-entropy swaps (arXiv:2610.31642) |
-| `src/model/attention/**` | 55 mixers (54 classes + `mamba`): `gated/`, `latent/`, `sparse/`, top-level modules |
+| `src/model/attention/**` | 56 mixers (55 classes + `mamba`): `gated/`, `latent/`, `sparse/`, top-level modules |
 | `src/model/norm/**` | 6 norms + factory |
 | `src/model/embeddings/**` | 12 positional encodings + factorized/dynamic (EELBERT) embeddings + factory |
 | `src/model/cache/**` | KV-cache manager, typed slots, capability registry, quantization codecs, eviction policies |
@@ -250,7 +250,7 @@ flowchart TD
 
     subgraph HYBRID["HybridLayer internals"]
       N1["norm1 = get_norm()"]
-      MX["mixer registry<br/>(54 classes + mamba)"]
+      MX["mixer registry<br/>(55 classes + mamba)"]
       FF["FFN / GatedFFN / MoE"]
       N2["norm2 = get_norm()<br/>or FlashNormLinear fusion"]
       MOD["Mixture-of-Depths router"]
@@ -263,9 +263,14 @@ flowchart TD
     RES --> MHC["mHC / Hyperloop<br/>src/model/mhc.py"]
 ```
 
-**Looped depth:** `L_logical = num_layers × num_loops`. Physical layers are
-`num_layers`; weights are shared across loop iterations by position, so depth
-grows without new parameters.
+**Looped depth:** `L_logical = num_layers + (num_loops − 1) · (num_layers − begin − end)`,
+which equals `num_layers × num_loops` when `model.loop.begin_layers = end_layers = 0`
+(the default: the whole stack loops). Physical layers are `num_layers`; weights are
+shared across loop iterations by position, so depth grows without new parameters.
+With a partial loop (GLM-5.4 Loop Transformer, §7.1) the `begin_layers` prelude and
+`end_layers` coda run once while the middle block runs `num_loops` times;
+`model.loop.damp_gates` adds one per-token, per-channel sigmoid gate per cycle on
+the looped block's update (`x ← x + σ(W_c x + b_c) ⊙ (F(x) − x)`).
 
 **BitNet wiring:** when `model.bitnet.enabled: true` (the default), primary and
 gate `nn.Linear` layers are replaced by `BitLinear`; the FFN router and the
@@ -324,6 +329,16 @@ Cross-field rules enforced in `config_loader.py` and
 | `dropout` | float [0,1] | 0.1 | Global |
 | `layer_pattern` | enum array | — | Exactly `num_layers` entries |
 | `mode` | `encoder` \| `decoder` | `encoder` | Forced by model class where noted |
+
+**Partial loop (`model.loop.*`)** — Loop Transformer block (GLM-5.4):
+
+| Field | Default | Notes |
+|---|---:|---|
+| `begin_layers` | 0 | prelude layers, run once before the looped core (GLM-5.4: 26) |
+| `end_layers` | 0 | coda layers, run once after the looped core (GLM-5.4: 24) |
+| `damp_gates` | false | one `Linear(hidden, hidden)` gate per cycle on the core update (requires `num_loops ≥ 2`) |
+
+Validation: `begin + end < num_layers`; `num_loops ≥ 2` whenever `begin`/`end`/`damp_gates` are set; incompatible with `mhc.hyperloop`; rejected by the ViT/audio classes. Logical depth: `num_layers + (num_loops − 1) · core`. `loop_damp_gates` parameters are categorised under `residual`.
 
 ### 7.2 Normalization (`model.norm.*`)
 
@@ -389,7 +404,7 @@ compatibility report (HF wrappers cannot run the custom hash).
 
 ### 7.4 Sequence mixers (`model.dims.layer_pattern`)
 
-56 enum values in 9 families. `config subkey` is the optional
+57 enum values in 9 families. `config subkey` is the optional
 `model.attention.<subkey>` object; "—" means no knobs.
 
 | Mixer | Family | Config subkey | Train |
@@ -414,6 +429,7 @@ compatibility report (HF wrappers cannot run the custom hash).
 | `probsparse` | Sparse | `probsparse.*` | yes |
 | `nsa` | Sparse | — | yes |
 | `msa` | Sparse | `msa.*` | yes |
+| `dsa` | Sparse (latent) | `dsa.*` (MLA trunk + lightning indexer top-k, shared indexer groups) | yes |
 | `sparda` | Sparse | `sparda.*` | yes |
 | `sparge` | Sparse | — | yes (dense train, sparse eval) |
 | `fasa` | Sparse | — | yes (dense train, sparse eval) |
@@ -508,6 +524,22 @@ initialized at `ca.gain_init` (+nH parameters per layer), while the fixed-gain
 form adds no parameters. The KV cache is a plain `KVSlot`: the effective weights
 are recomputed row-locally over the cached prefix each decode step (sigmoid
 re-normalization precedent).
+
+`dsa` implements DeepSeek Sparse Attention (arXiv:2508.02524) on the MLA
+trunk: `q_a_proj → RMSNorm → q_b_proj`, `kv_a_proj_with_mqa → RMSNorm →
+kv_b_proj` (decoupled NoPE/RoPE widths; the rope slice is rotated with
+frequencies computed over `qk_rope_head_dim`), plus a lightning indexer
+(`idx_q_proj: r_q → n_i·d_i`, `idx_k_proj: H → d_i`, `LayerNorm(d_i, 1e-6)`,
+`idx_weights: H → n_i` in fp32) scoring
+`I[t,s] = Σ_h w[t,h]·ReLU(q_h·k_s/√d_i)` causally and keeping the top
+`index_topk` keys per query (plus the diagonal); with `index_topk ≥ T` the
+layer reduces to dense causal MLA. The indexer runs under `no_grad`
+(`indexer_freeze`) and an optional KL alignment loss is exposed as
+`last_kl_alignment_loss` (`kl_loss_weight`). With `indexer_group_size = g > 1`
+(arXiv:2603.12201) one *full* layer per consecutive group of `g` `dsa` layers
+runs the indexer and the other `g−1` *shared* layers reuse its top-k indices
+through the per-forward `LayerContext` threaded by `HybridLayer`. v1 is
+uncached (fallback, D5).
 
 `fpa` implements First Passage Attention from arXiv:2610.22714: every head
 computes a scalar field φ and a scalar level ψ per key from a shared learned
@@ -759,7 +791,7 @@ logical roles). Per-layer storage is typed:
 | `TokenTailSlot` | `token_tail` | last `n` token ids | engram |
 
 **Capability registry (D5).** `src/model/cache/capabilities.py` re-exports the
-per-mixer `CacheSpec` declared on each registry `MixerSpec` (55 built-ins) and
+per-mixer `CacheSpec` declared on each registry `MixerSpec` (57 built-ins) and
 derives its `CACHE_SPECS` map from the registry. A layer caches only when
 the spec says `supported` **and** the mixer is in `IMPLEMENTED_MIXERS`
 (incremental branch implemented + parity-tested). Everything else receives
@@ -791,7 +823,8 @@ Documented fallbacks: `mamba` (stateless placeholder — nothing to cache),
 re-derives all intermediate states each step), `falcon*` (chunk-parallel
 rehearsal FIFO), `cca`/`ccgqa` (conv tails),
 `nsa`/`msa`/`sparda`/`sparge` (chunk-level block
-statistics are not row-local), `mtla` (dynamic merge schedule),
+statistics are not row-local), `dsa` (indexer-key store + top-k parity pending),
+`mtla` (dynamic merge schedule),
 `sparsek` (policy in F4), plus every PaPE-configured layer (D10).
 
 **Positional encodings (§8 of the plan).** RoPE/HoPE/sinusoidal-rotary
@@ -1198,6 +1231,11 @@ Every extension must keep these green. Run them on CPU (see `AGENTS.md`).
 - `ssog` is encoder-oriented and expects a `grid_h × grid_w` raster.
 - `mamba` is currently a linear placeholder in the registry, not a full SSM.
 - Looped depth shares weights; it increases compute, not capacity.
+- **Loop Transformer (GLM-5.4)**: the partial loop (`model.loop.begin_layers` /
+  `end_layers`) and damp gates are implemented; the hybrid cross-cycle KV cache
+  (`loop_swa_window`) and sparse index reuse across cycles are not (each
+  logical layer keeps its own cache slot). The ViT and audio forwards still
+  loop the whole stack (they reject `begin`/`end > 0`).
 - BitNet is experimental; ternary weights may degrade quality.
 - **KV cache (v1)**: not every mixer has an incremental branch. The
   registry (`src/model/cache/capabilities.py`) marks a mixer cacheable only
@@ -1210,7 +1248,9 @@ Every extension must keep these green. Run them on CPU (see `AGENTS.md`).
   converged-state cache is not exact), the `falcon*` family (chunk-parallel
   rehearsal FIFO), `cca`/`ccgqa` (conv tails),
   `nsa`/`msa`/`sparda`/`sparge` (their
-  block-selection statistics are chunk-level, not row-local), `mtla`
+  block-selection statistics are chunk-level, not row-local), `dsa` (the MLA
+  latent is cacheable in principle but the indexer-key store and the top-k
+  parity suite are pending), `mtla`
   (dynamic hyper-network merge schedule; named risk R1), `sparsek`
   (eviction-policy work, F4), `conformer` (the depthwise-convolution
   state and BatchNorm running statistics are not carried), and any

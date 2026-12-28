@@ -111,7 +111,10 @@ properties:
     description: |
       Number of times to loop through the `layer_pattern` during a single forward pass. When >1,
       creates logical layers without increasing parameters. `num_loops=2` with `num_layers=6` behaves
-      like 12 layers but with 6-layer parameters. Increases training time linearly.
+      like 12 layers but with 6-layer parameters. Increases training time linearly. With a partial
+      loop (`model.loop.begin_layers` / `end_layers`) only the middle block is iterated this many
+      times while the prelude and coda run once, so the logical depth is
+      `num_layers + (num_loops - 1) * (num_layers - begin_layers - end_layers)`.
 
       **Impact:** Increases compute cost without increasing parameter memory. Ideal for compensating
       models with few physical layers. Doesn't improve representation capacity as much as additional physical layers
@@ -121,7 +124,10 @@ properties:
     description_es: |
       Número de veces que se recorre `layer_pattern` en una pasada hacia adelante. Cuando >1,
       crea capas lógicas sin aumentar parámetros. `num_loops=2` con `num_layers=6` se comporta como
-      12 capas pero con parámetros de 6. Aumenta el tiempo de entrenamiento linealmente.
+      12 capas pero con parámetros de 6. Aumenta el tiempo de entrenamiento linealmente. Con un bucle
+      parcial (`model.loop.begin_layers` / `end_layers`) solo el bloque intermedio se itera este
+      número de veces mientras el preludio y la coda se ejecutan una vez, así que la profundidad
+      lógica es `num_layers + (num_loops - 1) * (num_layers - begin_layers - end_layers)`.
 
       **Impacto:** Aumenta el costo de cómputo sin aumentar memoria de parámetros. Ideal para compensar
       modelos con pocas capas físicas. No mejora la capacidad de representación tanto como capas
@@ -248,6 +254,7 @@ properties:
       | `sparge` ⚠️ | SpargeAttn — two-stage block pruning; **trains as dense attention**, sparse filter at inference (paper: arxiv:2502.18137) | ✅ (dense) | ✅ (sparse) |
       | `fasa` ⚠️ | FASA — frequency-aware token selection; **trains as dense attention**, sparse selection at inference (paper: arxiv:2602.03152) | ✅ (dense) | ✅ (sparse) |
       | `msa` | MiniMax Sparse Attention — block-sparse on GQA (paper: arxiv:2606.13392) | ✅ | ✅ |
+      | `dsa` | DeepSeek Sparse Attention — MLA trunk + lightning indexer top-k with cross-layer shared indexer groups (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) | ✅ | ✅ |
       | `sparda` | SparDA — decoupled sparse attention with a Forecast projection (paper: arxiv:2606.04511) | ✅ | ✅ |
       | `kda` | Kimi Delta Attention — channel-wise decay + scalar write gate (paper: arxiv:2510.26692) | ✅ | ✅ |
       | `falcon1` | Falcon-1 — scalar NLMS regression (delta-rule) fast-weight update, read-after-write prefix-aligned (paper: arxiv:2608.27763) | ✅ | ✅ |
@@ -315,6 +322,7 @@ properties:
       | `sparge` ⚠️ | SpargeAttn — poda de bloques en dos etapas; **entrena como atención densa**, filtro disperso en inferencia (paper: arxiv:2502.18137) | ✅ (densa) | ✅ (dispersa) |
       | `fasa` ⚠️ | FASA — selección de tokens consciente de frecuencia; **entrena como atención densa**, selección dispersa en inferencia (paper: arxiv:2602.03152) | ✅ (densa) | ✅ (dispersa) |
       | `msa` | MiniMax Sparse Attention — bloques dispersos sobre GQA (paper: arxiv:2606.13392) | ✅ | ✅ |
+      | `dsa` | DeepSeek Sparse Attention — tronco MLA + top-k con indexer lightning y grupos de indexer compartidos entre capas (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) | ✅ | ✅ |
       | `sparda` | SparDA — atención dispersa desacoplada con proyección Forecast (paper: arxiv:2606.04511) | ✅ | ✅ |
       | `kda` | Kimi Delta Attention — decaimiento canalizado + compuerta escalar (paper: arxiv:2510.26692) | ✅ | ✅ |
       | `falcon1` | Falcon-1 — actualización fast-weight de regresión NLMS escalar (regla delta), alineada al prefijo read-after-write (paper: arxiv:2608.27763) | ✅ | ✅ |

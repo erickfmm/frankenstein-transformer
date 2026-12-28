@@ -44,7 +44,7 @@ mamba & Recurrente & $\mathcal{O}(n d)$ & $\mathcal{O}(1)$ & Modelo de espacio d
 ode & Recurrente & $\mathcal{O}(k \cdot n^2 d)$ & $\mathcal{O}(k n)$ & Integración RK4 de profundidad continua; solucionador de paso adaptativo & \citep{zhang_continuous_2021} \\
 \midrule
 
-\multicolumn{6}{c}{\textbf{Disperso (12)}} \\
+\multicolumn{6}{c}{\textbf{Disperso (13)}} \\
 \midrule
 sparse\_transformer & Disperso & $\mathcal{O}(n \sqrt{n} \cdot d)$ & $\mathcal{O}(n)$ & Máscaras factorizadas estrideadas + fijas; patrón de dispersidad $\sqrt{n}$ & \citep{child_sparse_transformer_2019} \\
 longformer & Disperso & $\mathcal{O}(n \cdot w \cdot d)$ & $\mathcal{O}(n)$ & Ventana deslizante + dilatación + tokens globales; lineal en $n$ & \citep{beltagy_longformer_2020} \\
@@ -56,6 +56,7 @@ nsa & Disperso & $\mathcal{O}((t/d + n_l + w)d)$ & $\mathcal{O}(n)$ & Diseño de
 sparge & Disperso & $\mathcal{O}(n^2 \cdot s \cdot d)$ & $\mathcal{O}(n)$ & Filtrado de bloques en dos etapas; entrenamiento denso, inferencia dispersa & \citep{zhang_spargeattn_2025} \\
 fasa & Disperso & $\mathcal{O}(t \cdot N_{\text{tip}} + N_{\text{fac}} \cdot d)$ & $\mathcal{O}(n)$ & Dispersidad consciente de frecuencia RoPE; entrenamiento denso, inferencia dispersa & \citep{wang_fasa_2026} \\
 msa & Disperso & $\mathcal{O}(H_{\text{kv}} \cdot d_{\text{idx}} \cdot N^2 + H_q \cdot d_h \cdot N \cdot k \cdot B_k)$ & $\mathcal{O}(n)$ & Bloques dispersos con rama índice; desplegado a escala 109B & \citep{lai_minimax_2026} \\
+dsa & Disperso (latente) & $\mathcal{O}(T\,n_i\,d_i + T\,k_{\text{idx}}\,d_h)$ & $\mathcal{O}(n)$ & Atención dispersa DeepSeek: tronco MLA + top-$k$ con indexer lightning; grupos de indexer compartidos entre capas & \citep{deepseekv32_2025} \\
 sparda & Disperso & $\mathcal{O}(H_{\text{kv}} \cdot d_f \cdot N \cdot N_b + H_q \cdot d_h \cdot N \cdot k \cdot B_k)$ & $\mathcal{O}(n)$ & Prefetch anticipado guiado por pronóstico; dispersidad predictiva & \citep{fu_sparda_2026} \\
 lsa & Disperso & $\mathcal{O}(N^2/\bar{n}_b + N\,(k+n_w+n_{\text{sink}})\,d_h)$ & $\mathcal{O}(N/\bar{n}_b + k+n_w+n_{\text{sink}})$ & Clustering Ward semántico de claves; selección top-$k$ de largo alcance; entrenable de forma nativa, sin parámetros extra & \citep{kubicek_lsa_2026} \\
 \midrule

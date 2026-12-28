@@ -252,6 +252,36 @@ def validate_config(cfg: Any) -> None:
             "least one embedding dimension per gram size"
         )
 
+    # ---- Loop Transformer (model.loop) ----
+    loop = cfg.loop
+    n_layers = int(dims.num_layers)
+    n_loops = int(dims.num_loops)
+    loop_begin = int(loop.begin_layers)
+    loop_end = int(loop.end_layers)
+    if n_loops < 1:
+        raise ValueError(f"num_loops must be >= 1, got {n_loops}")
+    if loop_begin < 0:
+        raise ValueError(f"loop_begin_layers must be >= 0, got {loop_begin}")
+    if loop_end < 0:
+        raise ValueError(f"loop_end_layers must be >= 0, got {loop_end}")
+    if (loop_begin or loop_end or bool(loop.damp_gates)) and n_loops < 2:
+        raise ValueError(
+            "model.loop (partial loop / damp gates) requires dims.num_loops >= 2, "
+            f"got num_loops={n_loops}"
+        )
+    if (loop_begin or loop_end) and loop_begin + loop_end >= n_layers:
+        raise ValueError(
+            "loop.begin_layers + loop.end_layers "
+            f"({loop_begin} + {loop_end}) must be strictly less than "
+            f"num_layers ({n_layers}): the looped core must contain at least one layer"
+        )
+    if (loop_begin or loop_end or bool(loop.damp_gates)) and cfg.mhc.enabled and cfg.mhc.hyperloop:
+        raise ValueError(
+            "model.loop is incompatible with mhc.hyperloop=true: Hyperloop owns its "
+            "own begin/end split (mhc.hyperloop_begin_layers / hyperloop_end_layers) "
+            "and per-loop parameters"
+        )
+
     # ---- mHC / Hyperloop ----
     mhc = cfg.mhc
     if int(mhc.expansion_rate) < 1:
@@ -316,7 +346,7 @@ def validate_config(cfg: Any) -> None:
     cfg.residuals.type = rt
     if int(cfg.residuals.block_attn.num_blocks) < 1:
         raise ValueError("block_attn_num_blocks must be >= 1")
-    max_blocks = int(dims.num_layers) * int(dims.num_loops)
+    max_blocks = int(cfg.logical_depth)
     if rt == "block_attn" and int(cfg.residuals.block_attn.num_blocks) > max_blocks:
         raise ValueError(
             f"block_attn_num_blocks ({cfg.residuals.block_attn.num_blocks}) cannot "

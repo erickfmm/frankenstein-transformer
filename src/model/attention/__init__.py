@@ -4,6 +4,7 @@ from .retnet import MultiScaleRetention
 from .sigmoid import SigmoidAttention
 from .sparse import (
     BigBirdAttention,
+    DSAAttention,
     FASAAttention,
     FastConformerAttention,
     LongformerAttention,
@@ -76,6 +77,7 @@ __all__ = [
     "HoPE",
     "RoPE",
     "SparseTransformerAttention",
+    "DSAAttention",
     "LongformerAttention",
     "BigBirdAttention",
     "SparseKAttention",

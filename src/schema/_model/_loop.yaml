@@ -1,0 +1,98 @@
+type: object
+additionalProperties: false
+title: "Loop Transformer Block"
+title_es: "Bloque Loop Transformer"
+description: |-
+  Partial-loop structure of the looped transformer stack, as in the GLM-5.4
+  Loop Transformer (Z.ai, 2026): `begin_layers` leading layers (prelude) and
+  `end_layers` trailing layers (coda) run exactly once, while the middle block
+  runs `dims.num_loops` times with shared weights. With
+  `begin_layers = end_layers = 0` (default) the whole stack is looped and the
+  behaviour is identical to the legacy `num_loops` recursion. `damp_gates`
+  adds one per-token, per-channel gate per cycle that scales the looped
+  block's update before it is written back into the residual stream (gated
+  progressive updates).
+  **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+description_es: |-
+  Estructura de bucle parcial de la pila transformer en bucle, como en el Loop
+  Transformer de GLM-5.4 (Z.ai, 2026): las `begin_layers` capas iniciales
+  (preludio) y las `end_layers` capas finales (coda) se ejecutan exactamente
+  una vez, mientras que el bloque intermedio se ejecuta `dims.num_loops` veces
+  con pesos compartidos. Con `begin_layers = end_layers = 0` (por defecto) se
+  recorre toda la pila en bucle y el comportamiento es idéntico a la recursión
+  clásica de `num_loops`. `damp_gates` añade una compuerta por token y canal y
+  por ciclo que escala la actualización del bloque en bucle antes de
+  reescribirla en el stream residual (actualizaciones progresivas con
+  compuerta).
+  **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+properties:
+  begin_layers:
+    type: integer
+    minimum: 0
+    default: 0
+    title: "Loop Prelude Layers"
+    title_es: "Capas de Preludio del Bucle"
+    description: |-
+      Number of leading physical layers that run exactly once before the
+      looped middle block (the "prelude"; GLM-5.4 uses 26). Only meaningful
+      when `dims.num_loops >= 2`; must leave at least one middle layer
+      (`begin_layers + end_layers < dims.num_layers`). Incompatible with
+      `mhc.hyperloop: true`, which owns its own begin/end split.
+      **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+    description_es: |-
+      Número de capas físicas iniciales que se ejecutan exactamente una vez
+      antes del bloque intermedio en bucle (el "preludio"; GLM-5.4 usa 26).
+      Solo tiene sentido cuando `dims.num_loops >= 2`; debe quedar al menos una
+      capa intermedia (`begin_layers + end_layers < dims.num_layers`).
+      Incompatible con `mhc.hyperloop: true`, que tiene su propia partición
+      inicio/fin.
+      **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+    examples: [0, 26]
+  end_layers:
+    type: integer
+    minimum: 0
+    default: 0
+    title: "Loop Coda Layers"
+    title_es: "Capas de Coda del Bucle"
+    description: |-
+      Number of trailing physical layers that run exactly once after the
+      looped middle block (the "coda"; GLM-5.4 uses 24). Only meaningful when
+      `dims.num_loops >= 2`; must leave at least one middle layer
+      (`begin_layers + end_layers < dims.num_layers`). Incompatible with
+      `mhc.hyperloop: true`.
+      **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+    description_es: |-
+      Número de capas físicas finales que se ejecutan exactamente una vez
+      después del bloque intermedio en bucle (la "coda"; GLM-5.4 usa 24). Solo
+      tiene sentido cuando `dims.num_loops >= 2`; debe quedar al menos una capa
+      intermedia (`begin_layers + end_layers < dims.num_layers`). Incompatible
+      con `mhc.hyperloop: true`.
+      **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)
+    examples: [0, 24]
+  damp_gates:
+    type: boolean
+    default: false
+    title: "Loop Damp Gates"
+    title_es: "Compuertas de Amortiguación del Bucle"
+    description: |-
+      Enable the per-cycle damp gates of the Loop Transformer (gated
+      progressive updates): each cycle `c` owns one `Linear(hidden, hidden)`
+      with bias whose sigmoid gate scales the looped block's update before it
+      is written back, `x <- x + sigmoid(W_c x + b_c) * (Block(x) - x)`.
+      Prevents activation-norm blow-up across iterations and lets pass 1 write
+      conservatively while pass 2 opens the gate. Requires
+      `dims.num_loops >= 2`. Adds `num_loops * hidden_size * (hidden_size + 1)`
+      parameters.
+      **References:** (paper: arxiv:2602.15763)
+    description_es: |-
+      Activa las compuertas de amortiguación por ciclo del Loop Transformer
+      (actualizaciones progresivas con compuerta): cada ciclo `c` posee un
+      `Linear(hidden, hidden)` con sesgo cuya compuerta sigmoide escala la
+      actualización del bloque en bucle antes de reescribirla,
+      `x <- x + sigmoid(W_c x + b_c) * (Block(x) - x)`. Evita la explosión de
+      la norma de activaciones entre iteraciones y permite que el paso 1
+      escriba de forma conservadora mientras el paso 2 abre la compuerta.
+      Requiere `dims.num_loops >= 2`. Añade
+      `num_loops * hidden_size * (hidden_size + 1)` parámetros.
+      **Referencias:** (paper: arxiv:2602.15763)
+    examples: [true, false]

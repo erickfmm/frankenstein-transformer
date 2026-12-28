@@ -1,0 +1,124 @@
+# GLM-5.4 (Z.ai, 2026-11-23) — Loop Transformer obtained by continued training
+# of the GLM-5 base (arXiv:2602.15763).
+#   prelude 26 layers (0-25)  | core 28 layers (26-53) x2 | coda 24 layers
+#   = 78 physical layers, 106 logical layer passes (+36% compute, +0 weights)
+# DSA (deep sparse attention) on MLA in all 78 layers, lightning indexer
+# top-k 2048 with cross-layer shared indexer groups (1 full + 3 shared),
+# fine-grained MoE (256 routed + 1 shared, top-8, sigmoid + noaux_tc).
+# Numbers: zai-org/GLM-5.4 config.json (`glm_loop_text`).
+model_class: frankenstein_text_decoder
+tokenizer:
+  source: hf_repo
+  name_or_path: zai-org/GLM-5.4
+model:
+  dims:
+    vocab_size: 154880
+    hidden_size: 6144
+    num_layers: 78
+    num_loops: 2
+    num_heads: 64
+    dropout: 0.0
+    layer_pattern:
+    - dsa
+    mode: decoder
+  loop:
+    begin_layers: 26
+    end_layers: 24
+    damp_gates: true
+  norm:
+    type: rms_norm
+    eps: 1.0e-5
+  positional_encoding: rope
+  positional_encoding_parameters:
+    rope:
+      base: 8000000.0
+    use_pe:
+      dsa_use_pe: true
+  attention:
+    dsa:
+      latent_rank: 512
+      q_lora_rank: 2048
+      num_heads: 64
+      qk_nope_head_dim: 192
+      qk_rope_head_dim: 64
+      v_head_dim: 256
+      index_n_heads: 32
+      index_head_dim: 128
+      index_topk: 2048
+      indexer_group_size: 4
+      indexer_freeze: true
+  embedding:
+    factorized:
+      enabled: false
+    conv:
+      enabled: false
+  moe:
+    enabled: true
+    num_experts: 256
+    top_k: 8
+    expert_hidden_size: 2048
+    router:
+      scoring: sigmoid
+      renormalize: true
+      routed_scaling_factor: 2.5
+      dtype: float32
+    balancing:
+      aux_loss: none
+      bias_update: sign
+      bias_update_rate: 0.001
+    shared:
+      count: 1
+      hidden_size: 2048
+      gate: none
+    layout:
+      dense_layers: 3
+      every_n_layers: 1
+  bitnet:
+    enabled: false
+  residuals:
+    type: standard
+  ffn:
+    hidden_size: 12288
+    activation: swiglu
+training:
+  task: causal_lm
+  seed: 42
+  batch_size: 1
+  dataloader_workers: 2
+  max_length: 4096
+  max_samples: 20000000
+  dataset_batch_size: 25000
+  num_workers: 8
+  cache_dir: ./temp_data/v2_dataset_cache
+  gradient_accumulation_steps: 16
+  optimizer:
+    optimizer_class: adamw
+    parameters:
+      adamw-lr_embeddings: 1.0e-06
+      adamw-lr_norms: 5.0e-06
+      adamw-lr_attention: 3.0e-06
+      adamw-lr_other: 2.0e-06
+      adamw-wd_embeddings: 0.01
+      adamw-wd_norms: 0.001
+      adamw-wd_attention: 0.01
+      adamw-wd_other: 0.01
+      adamw-betas_embeddings:
+      - 0.9
+      - 0.95
+      adamw-betas_norms:
+      - 0.9
+      - 0.95
+      adamw-betas_attention:
+      - 0.9
+      - 0.95
+      adamw-betas_other:
+      - 0.9
+      - 0.95
+      adamw-eps_embeddings: 1.0e-08
+      adamw-eps_norms: 1.0e-08
+      adamw-eps_attention: 1.0e-08
+      adamw-eps_other: 1.0e-08
+  scheduler_total_steps: 10000
+  scheduler_warmup_ratio: 0.1
+  scheduler_type: cosine
+  gradient_log_interval: 10

@@ -54,7 +54,7 @@ def _build_full_attn(config: Any, params) -> ResidualBase:
     block = _residuals(config)
     return FullAttentionResidual(
         hidden_size=int(config.dims.hidden_size),
-        num_layers=int(config.dims.num_layers) * int(config.dims.num_loops),
+        num_layers=int(config.logical_depth),
         init_query_zero=bool(block.full_attn.init_query_zero),
         use_rmsnorm_keys=bool(block.full_attn.use_rmsnorm_keys),
         mhc_stream_mode=str(block.mhc_stream_mode),
@@ -67,7 +67,7 @@ def _build_block_attn(config: Any, params) -> ResidualBase:
     block = _residuals(config)
     return BlockAttentionResidual(
         hidden_size=int(config.dims.hidden_size),
-        num_layers=int(config.dims.num_layers) * int(config.dims.num_loops),
+        num_layers=int(config.logical_depth),
         num_blocks=int(block.block_attn.num_blocks),
         init_query_zero=bool(block.block_attn.init_query_zero),
         use_rmsnorm_keys=bool(block.block_attn.use_rmsnorm_keys),

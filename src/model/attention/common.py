@@ -19,6 +19,51 @@ import torch.nn.functional as F
 from ..numerics import module_softmax
 
 
+def slice_rotary_encoder(config, slot_dim: int, pos_encoder=None):
+    """Return a rotary encoder whose frequencies match a slice of width ``slot_dim``.
+
+    The shared model-wide positional encoder is built for
+    ``hidden_size // num_heads``; MLA-style mixers (``gmla``, ``dsa``) rotate
+    only a narrower ``qk_rope_head_dim`` slice and must use frequencies
+    computed over that width (DeepSeek-V2/V3; GLM-5 sets
+    ``head_dim = qk_rope_head_dim``). For ``rope`` this builds a local
+    :class:`~src.model.embeddings.rope.RoPE`; other rotary encodings reuse
+    the shared module when its width matches and raise otherwise.
+
+    Args:
+        config: Model configuration (reads ``positional_encoding``,
+            ``rope_base`` and ``rope_scaling``).
+        slot_dim: Width of the rotary slice (e.g. ``qk_rope_head_dim``).
+        pos_encoder: Shared positional-encoding module (fallback for
+            non-RoPE rotary encodings).
+
+    Returns:
+        A callable ``(x, logical_layer_idx=..., position_offset=...)``
+        encoding module matching ``slot_dim``.
+
+    Raises:
+        ValueError: If the configured positional encoding is not rotary or
+            cannot be sliced to ``slot_dim``.
+    """
+    from ..embeddings.rope import RoPE
+
+    pe_type = str(getattr(config, "positional_encoding", "rope")).lower()
+    if pe_type == "rope":
+        return RoPE(
+            int(slot_dim),
+            base=float(getattr(config, "rope_base", 10_000.0)),
+            scaling=float(getattr(config, "rope_scaling", 1.0)),
+        )
+    if pos_encoder is not None:
+        width = getattr(pos_encoder, "head_dim", None)
+        if width is None or int(width) == int(slot_dim):
+            return pos_encoder
+    raise ValueError(
+        f"a rotary slice of width {slot_dim} needs positional_encoding='rope' "
+        f"(or a shared encoder of the same width); got {pe_type!r}"
+    )
+
+
 def activation_quant(x):
     """Quantize activations to 8-bit via straight-through estimator (STE).
 

@@ -71,6 +71,7 @@ class SchemaAttentionLayerTests(unittest.TestCase):
             "fpa",
             "xsa",
             "mta",
+            "dsa",
         }
 
         self.assertTrue(expected.issubset(set(enum_values)))
@@ -119,6 +120,12 @@ class SchemaAttentionLayerTests(unittest.TestCase):
                 "qk_mean", "value_shift",
             },
             "msa": {"block_size", "topk_blocks", "index_dim", "kl_loss_weight"},
+            "dsa": {
+                "latent_rank", "q_lora_rank", "num_heads", "qk_nope_head_dim",
+                "qk_rope_head_dim", "v_head_dim", "index_n_heads",
+                "index_head_dim", "index_topk", "indexer_group_size",
+                "indexer_freeze", "kl_loss_weight",
+            },
             "sparda": {"block_size", "topk_blocks", "forecast_dim"},
             "lsa": {
                 "num_long_range", "num_buckets", "num_sinks", "pool_size",
@@ -165,7 +172,7 @@ class SchemaAttentionLayerTests(unittest.TestCase):
             )
 
     def test_cache_specs_match_layer_pattern_enum(self):
-        """T12: CACHE_SPECS covers every built-in mixer (56).
+        """T12: CACHE_SPECS covers every built-in mixer (57).
 
         The assembled enum may also contain plugin mixers (config-declared
         plugins are loaded by other tests in the same process), so assert
@@ -180,7 +187,7 @@ class SchemaAttentionLayerTests(unittest.TestCase):
                 "layer_pattern"
             ]["items"]["enum"]
         )
-        self.assertEqual(len(CACHE_SPECS), 56)
+        self.assertEqual(len(CACHE_SPECS), 57)
         self.assertTrue(set(CACHE_SPECS).issubset(enum_values))
 
     def test_inference_schema_is_referenced(self):

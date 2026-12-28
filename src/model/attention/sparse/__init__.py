@@ -1,4 +1,5 @@
 from .bigbird import BigBirdAttention
+from .dsa import DSAAttention
 from .fastconformer import FastConformerAttention
 from .fasa import FASAAttention
 from .longformer import LongformerAttention
@@ -22,6 +23,7 @@ __all__ = [
     "SpargeAttention",
     "FASAAttention",
     "MSAAttention",
+    "DSAAttention",
     "SparDAAttention",
     "SlidingWindowAttention",
     "LSAAttention",

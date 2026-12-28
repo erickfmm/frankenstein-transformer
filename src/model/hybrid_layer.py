@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from dataclasses import dataclass
 from typing import Optional
 
 import torch
@@ -34,6 +35,30 @@ from src.registry import (
     registry,
     resolve_builder,
 )
+
+
+@dataclass
+class LayerContext:
+    """Mutable per-forward context threaded across layers.
+
+    The encoder creates one context per loop cycle and passes it to every
+    layer. Mixers opt in with ``uses_layer_ctx = True`` (currently ``dsa``):
+    ``dsa_run_length`` counts the consecutive ``dsa`` layers already run in
+    this cycle (cross-layer shared-indexer groups, arXiv:2603.12201) and
+    ``dsa_topk`` carries the last full indexer's top-k selection. Layers whose
+    mixer does not opt in reset both fields, so a group never spans across a
+    non-indexed layer. ``cycle`` is the loop iteration index (0-based).
+
+    Attributes:
+        cycle: Loop iteration index of the current pass.
+        dsa_run_length: Consecutive ``dsa`` layers processed in this cycle.
+        dsa_topk: Top-k token indices produced by the last full ``dsa``
+            indexer in this cycle (``None`` before the first full layer).
+    """
+
+    cycle: int = 0
+    dsa_run_length: int = 0
+    dsa_topk: Optional[torch.Tensor] = None
 
 
 class HybridLayer(nn.Module):
@@ -166,9 +191,22 @@ class HybridLayer(nn.Module):
         if isinstance(attention_block, dict):
             raw_params = attention_block.get(canonical) or {}
         mixer_params = bind_params(spec, raw_params)
-        self.mixer = resolve_builder(spec.builder)(
-            config, pos_encoder=pos_encoder, params=mixer_params
-        )
+        builder = resolve_builder(spec.builder)
+        if canonical == "dsa":
+            # Cross-layer shared indexer groups: only the *full* layer of
+            # each group allocates the lightning indexer (shared layers carry
+            # the MLA trunk only; the forward reuses the group's top-k).
+            full_indexer = bool(config.dsa_full_indexer_mask()[self.layer_index])
+            self.mixer = builder(
+                config,
+                pos_encoder=pos_encoder,
+                params=mixer_params,
+                full_indexer=full_indexer,
+            )
+        else:
+            self.mixer = builder(
+                config, pos_encoder=pos_encoder, params=mixer_params
+            )
 
         # Transversal fixed-numerics opt-in (arXiv:2610.31642): attached here so
         # every mixer (and the KV-cache hooks that receive it) can dispatch its
@@ -357,6 +395,7 @@ class HybridLayer(nn.Module):
         input_ids: Optional[torch.Tensor] = None,
         cache=None,
         cache_position: Optional[int] = None,
+        layer_ctx: Optional[LayerContext] = None,
     ):
         """Run the full attention + FFN path for all tokens (no MoD routing).
 
@@ -369,6 +408,8 @@ class HybridLayer(nn.Module):
                 (KV-cache manager). Mixers only receive a resolved slot when
                 their capability spec + implementation status allow it (D5).
             cache_position: Absolute index of the first token in ``x``.
+            layer_ctx: Optional per-forward :class:`LayerContext` (cross-layer
+                mixer state such as DSA shared-indexer groups).
 
         Returns:
             Output tensor of shape ``(B, S, hidden_size)``.
@@ -387,7 +428,11 @@ class HybridLayer(nn.Module):
                 input_ids=input_ids,
                 cache=cache,
                 cache_position=cache_position,
+                layer_ctx=layer_ctx,
             )
+
+        mixer_ctx = self._mixer_layer_ctx(layer_ctx)
+        mixer_kwargs = {"layer_ctx": mixer_ctx} if mixer_ctx is not None else {}
 
         residual = x
         x = self.norm1(x)
@@ -440,9 +485,15 @@ class HybridLayer(nn.Module):
                 pos_encoder=self.pos_encoder,
                 cache=slot,
                 cache_position=cache_position,
+                **mixer_kwargs,
             )
         else:
-            x = self.mixer(x, logical_layer_idx=logical_layer_idx, pos_encoder=self.pos_encoder)
+            x = self.mixer(
+                x,
+                logical_layer_idx=logical_layer_idx,
+                pos_encoder=self.pos_encoder,
+                **mixer_kwargs,
+            )
 
         # Residual merge: standard adds the input, none drops it,
         # AttnRes variants receive the attended ``x`` from the encoder
@@ -469,6 +520,27 @@ class HybridLayer(nn.Module):
             x = residual + self.ffn(x)
         return x
 
+    def _mixer_layer_ctx(self, layer_ctx: Optional[LayerContext]):
+        """Return the layer context for this layer's mixer (``None`` unused).
+
+        Mixers opt in with ``uses_layer_ctx = True`` (DSA indexer groups). A
+        layer whose mixer does not opt in resets the run bookkeeping so an
+        indexer group never spans across a non-indexed layer.
+
+        Args:
+            layer_ctx: The per-forward context threaded by the encoder.
+
+        Returns:
+            The context when the mixer consumes it, else ``None``.
+        """
+        if layer_ctx is None:
+            return None
+        if bool(getattr(self.mixer, "uses_layer_ctx", False)):
+            return layer_ctx
+        layer_ctx.dsa_run_length = 0
+        layer_ctx.dsa_topk = None
+        return None
+
     def _forward_dense_mhc(
         self,
         x,
@@ -476,6 +548,7 @@ class HybridLayer(nn.Module):
         input_ids: Optional[torch.Tensor] = None,
         cache=None,
         cache_position: Optional[int] = None,
+        layer_ctx: Optional[LayerContext] = None,
     ):
         """Run the attention + FFN path over an n-stream mHC residual.
 
@@ -492,6 +565,7 @@ class HybridLayer(nn.Module):
             cache: Optional KV-cache manager (mixers receive resolved slots
                 only when their capability spec allows, D5).
             cache_position: Absolute index of the first token in ``x``.
+            layer_ctx: Optional per-forward :class:`LayerContext`.
 
         Returns:
             Updated stream of shape ``(B, S, n, C)``.
@@ -504,6 +578,8 @@ class HybridLayer(nn.Module):
         slot = None
         if cache is not None:
             slot = cache.resolve_slot(logical_layer_idx or 0, self)
+        mixer_ctx = self._mixer_layer_ctx(layer_ctx)
+        mixer_kwargs = {"layer_ctx": mixer_ctx} if mixer_ctx is not None else {}
 
         # Attention sub-function.
         fpre = self.mhc_attn.fpre(x)
@@ -550,9 +626,15 @@ class HybridLayer(nn.Module):
                 pos_encoder=self.pos_encoder,
                 cache=slot,
                 cache_position=cache_position,
+                **mixer_kwargs,
             )
         else:
-            attn_out = self.mixer(attn_in, logical_layer_idx=logical_layer_idx, pos_encoder=self.pos_encoder)
+            attn_out = self.mixer(
+                attn_in,
+                logical_layer_idx=logical_layer_idx,
+                pos_encoder=self.pos_encoder,
+                **mixer_kwargs,
+            )
         x = self.mhc_attn.recombine(x, attn_out)
 
         # FFN sub-function.
@@ -583,6 +665,7 @@ class HybridLayer(nn.Module):
         input_ids: Optional[torch.Tensor] = None,
         cache=None,
         cache_position: Optional[int] = None,
+        layer_ctx: Optional[LayerContext] = None,
     ):
         """Forward pass with optional Mixture-of-Depths token routing.
 
@@ -605,6 +688,7 @@ class HybridLayer(nn.Module):
             input_ids: Original token IDs, required by Engram layers.
             cache: Optional KV-cache manager.
             cache_position: Absolute index of the first token in ``x``.
+            layer_ctx: Optional per-forward :class:`LayerContext`.
 
         Returns:
             Output tensor of shape ``(B, S, hidden_size)``.
@@ -622,6 +706,7 @@ class HybridLayer(nn.Module):
                 input_ids=input_ids,
                 cache=cache,
                 cache_position=cache_position,
+                layer_ctx=layer_ctx,
             )
 
         # D8: forced-dense prefill when caching (ragged caches out of scope
@@ -637,6 +722,7 @@ class HybridLayer(nn.Module):
                 input_ids=input_ids,
                 cache=cache,
                 cache_position=cache_position,
+                layer_ctx=layer_ctx,
             )
 
         batch_size, seq_len, hidden_size = x.shape
@@ -653,7 +739,9 @@ class HybridLayer(nn.Module):
         )
 
         if capacity >= seq_len:
-            return self._forward_dense(x, logical_layer_idx=logical_layer_idx)
+            return self._forward_dense(
+                x, logical_layer_idx=logical_layer_idx, layer_ctx=layer_ctx
+            )
 
         selected_indices = torch.topk(router_logits, k=capacity, dim=1).indices
         selected_indices, _ = torch.sort(selected_indices, dim=1)
@@ -666,5 +754,6 @@ class HybridLayer(nn.Module):
             selected_tokens,
             logical_layer_idx=logical_layer_idx,
             input_ids=selected_input_ids,
+            layer_ctx=layer_ctx,
         )
         return torch.scatter(x, dim=1, index=gather_index, src=updated_tokens)

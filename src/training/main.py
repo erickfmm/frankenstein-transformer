@@ -194,10 +194,12 @@ def _load_legacy_frankenstein_model(loaded: LoadedTrainingConfig) -> "Tuple[torc
     logging.info("  - Model Class: %s", loaded.model_class)
     logging.info("  - Hidden Size: %s", config.dims.hidden_size)
     logging.info(
-        "  - Layers: %s x %s = %s logical",
+        "  - Layers: %s x %s = %s logical (prelude %s / coda %s)",
         config.dims.num_layers,
         config.dims.num_loops,
-        config.dims.num_layers * config.dims.num_loops,
+        config.logical_depth,
+        config.loop_partition[0],
+        config.loop_partition[1],
     )
     logging.info("  - Layer Pattern: %s", config.dims.layer_pattern)
     logging.info("  - BitNet: %s (bitnet_routers: %s)", config.bitnet.enabled, getattr(config.bitnet, "routers", False))

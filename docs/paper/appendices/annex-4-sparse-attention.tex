@@ -3,7 +3,7 @@
 
 \subsubsection{Executive Summary}
 
-Sparse attention mechanisms address the prohibitive $\mathcal{O}(n^2)$ computational and memory complexity of standard scaled dot-product attention by restricting the set of attended key-value pairs. Modern sparse attention spans a rich design space distinguished by four orthogonal dimensions: (i) \textbf{sparsity pattern} (fixed geometric, data-dependent, or frequency-based), (ii) \textbf{trainability} (end-to-end trained or inference-only), (iii) \textbf{sparsity unit} (individual tokens, local windows, or blocks), and (iv) \textbf{mechanism} (masking, selection, filtering, or compression). This section synthesizes eleven major sparse attention methods---Sparse Transformer, Longformer, SWA with attention sinks, BigBird, SparseK, NSA, FASA, SpargeAttn, MSA, SparDA, and LSA---providing mathematical formulations, algorithmic pseudocode, and comprehensive architectural comparisons. Fast Conformer, the limited-context variant of the convolution-augmented Conformer block, belongs to the convolution-augmented family and is documented alongside the Conformer in Appendix~\ref{sec:annex-conformer}.
+Sparse attention mechanisms address the prohibitive $\mathcal{O}(n^2)$ computational and memory complexity of standard scaled dot-product attention by restricting the set of attended key-value pairs. Modern sparse attention spans a rich design space distinguished by four orthogonal dimensions: (i) \textbf{sparsity pattern} (fixed geometric, data-dependent, or frequency-based), (ii) \textbf{trainability} (end-to-end trained or inference-only), (iii) \textbf{sparsity unit} (individual tokens, local windows, or blocks), and (iv) \textbf{mechanism} (masking, selection, filtering, or compression). This section synthesizes twelve major sparse attention methods---Sparse Transformer, Longformer, SWA with attention sinks, BigBird, SparseK, NSA, FASA, SpargeAttn, MSA, DSA, SparDA, and LSA---providing mathematical formulations, algorithmic pseudocode, and comprehensive architectural comparisons. Fast Conformer, the limited-context variant of the convolution-augmented Conformer block, belongs to the convolution-augmented family and is documented alongside the Conformer in Appendix~\ref{sec:annex-conformer}.
 
 \subsubsection{Sparse Transformer: Factorized Strided and Fixed Patterns}
 
@@ -831,6 +831,42 @@ where $\mathbf{X}_P\in\mathbb{R}^{b\times L_K\times d}$ encodes the keys' positi
     \item \textbf{Trainable}: Yes, natively from scratch; the CSJ models are trained end-to-end with the sparse path active. The selection itself is non-differentiable, so gradients reach the projections through the selected rows and through the value mean of the discarded ones.
     \item \textbf{Strength}: On CSJ-500h, the 12-layer deep sparse Conformer reaches CERs of 5.52/4.03/4.50 against 6.97/4.65/5.29 for Conformer-Large at the same 135M parameters, trains in 80\% of the time and decodes $1.23\times$ faster; the same blocks scale to 100 layers with DeepNorm.
     \item \textbf{Limitation}: The sparsity is query-side, so it does not reduce the key-side cost of a \emph{single} query---decoding a token still attends the whole cache. The paper defines the mechanism for bidirectional encoders only; the paper's second ingredient, DeepNorm ($\alpha_{1..4}=0.81(N^4M)^{1/16}$), is a residual-scaling strategy that lives in the residual family of this codebase, not in this mixer.
+\end{itemize}
+
+\subsubsection{DSA (DeepSeek Sparse Attention): MLA Trunk with a Lightning Indexer}
+\label{sec:annex-dsa}
+
+DeepSeek Sparse Attention \citep{deepseekv32_2025} keeps the Multi-Head Latent
+Attention trunk \citep{deepseek2024v2} and adds a lightweight \emph{lightning
+indexer} that selects a top-$k$ set of keys per query. The full equations and
+the GLM-5.4 integration are in Appendix~\ref{sec:annex-loop}; in short:
+\[
+I_{t,s} \;=\; \sum_{h=1}^{n_i} w_{t,h}\,
+\operatorname{ReLU}\!\left(\frac{q^{I}_{t,h}\cdot k^{I}_{s}}{\sqrt{d_i}}\right),
+\qquad
+J_t \;=\; \operatorname{TopK}_{s \le t}\bigl(I_{t,s},\, k_{\text{idx}}\bigr),
+\]
+and the main MLA attention is restricted to the selected keys $J_t$ (plus the
+query's own position). With $k_{\text{idx}} \ge T$ every causal key is
+selected and the layer reduces to dense causal MLA.
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Complexity}: $\mathcal{O}(T\,n_i\,d_i)$ for the indexer plus
+    $\mathcal{O}(T\,k_{\text{idx}}\,d_h)$ for the selected attention (plus the
+    expanded MLA projections); the per-token cache stores the joint latent
+    $c_{KV}$ plus the indexer keys.
+    \item \textbf{Cross-layer index sharing}: in groups of $g$ consecutive
+    layers one \emph{full} layer runs the indexer and the remaining $g-1$
+    \emph{shared} layers reuse its top-$k$ indices
+    \citep{crosslayer_topk_2026}; GLM-5.4 uses $g = 4$.
+    \item \textbf{Training}: the top-$k$ selection is discrete, so the
+    reference implementation runs the indexer under \texttt{no\_grad()} and
+    trains it with a KL alignment loss between the main attention distribution
+    and the indexer scores (\texttt{kl\_loss\_weight}, exposed as
+    \texttt{last\_kl\_alignment\_loss}).
+    \item \textbf{Limitation}: the repository's \texttt{dsa} mixer has no
+    incremental cache branch yet (falls back to the full-recompute path, D5)
+    and rotates the rope slice with the non-interleaved pairing.
 \end{itemize}
 
 \subsubsection{Design Space and Selection Criteria}

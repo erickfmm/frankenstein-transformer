@@ -260,6 +260,10 @@ _DEFAULT_PAIRS = {
     "properties.model.properties.ffn.properties.activation": "ffn_activation",
     "properties.model.properties.classification_head.properties.enabled": "classification_head.enabled",
     "properties.model.properties.classification_head.properties.pooling_mode": "encoder_pooling_mode",
+    # ---- Loop Transformer (``model.loop``) ----
+    "properties.model.properties.loop.properties.begin_layers": "loop.begin_layers",
+    "properties.model.properties.loop.properties.end_layers": "loop.end_layers",
+    "properties.model.properties.loop.properties.damp_gates": "loop.damp_gates",
     "properties.model.properties.attention.properties.ode.properties.solver": "ode_solver",
     "properties.model.properties.attention.properties.ode.properties.steps": "ode_steps",
     "properties.model.properties.attention.properties.retnet.properties.heads": "retention_heads",

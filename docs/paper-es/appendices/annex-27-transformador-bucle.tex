@@ -1,0 +1,168 @@
+\section{Loop Transformers y DeepSeek Sparse Attention}
+\label{sec:annex-loop}
+
+Este apéndice documenta la partición \emph{Loop Transformer} y las compuertas
+de amortiguación introducidas por \textbf{GLM-5.4} \citep{glm54_blog_2026}
+sobre la base GLM-5 \citep{glm5report2026}, y el mixer \textbf{DeepSeek Sparse
+Attention (DSA)} (\texttt{dsa}), que acopla un tronco MLA con un indexer
+lightning y grupos de indexer compartidos entre capas
+\citep{deepseekv32_2025,crosslayer_topk_2026}. La implementación vive en
+\path{src/model/frankenstein_encoder.py} (\texttt{model.loop}) y
+\path{src/model/attention/sparse/dsa.py} (\texttt{dsa}).
+
+\subsection{Bucle parcial: preludio, núcleo en bucle, coda}
+
+Un transformer en bucle aplica un bloque de pesos compartido varias veces para
+ganar profundidad sin parámetros \citep{yang_looped_2024}. GLM-5.4 convierte
+un backbone GLM-5 preentrenado de 78 capas en un Loop Transformer iterando solo
+sus 28 capas centrales dos veces: las 26 capas iniciales (el \emph{preludio})
+y las 24 finales (la \emph{coda}) se ejecutan exactamente una vez, mientras el
+bloque central se ejecuta $k = 2$ veces con pesos compartidos. El número de
+pasadas por capa es
+\begin{equation}
+L_{\text{lógica}} \;=\; n + (k - 1)\,\bigl(n - b - e\bigr),
+\qquad n=78,\; k=2,\; b=26,\; e=24,
+\end{equation}
+lo que da $78 + 1 \cdot 28 = 106$ pasadas ($+36\%$ de cómputo por token sin
+parámetros extra). El bloque de configuración es \texttt{model.loop}:
+\begin{itemize}[leftmargin=*]
+    \item \texttt{loop.begin\_layers} ($b$, por defecto 0): capas de preludio, se ejecutan una vez;
+    \item \texttt{loop.end\_layers} ($e$, por defecto 0): capas de coda, se ejecutan una vez;
+    \item \texttt{dims.num\_loops} ($k$): número de iteraciones del núcleo.
+\end{itemize}
+Con $b = e = 0$ se itera toda la pila, recuperando la recursión clásica de
+\texttt{num\_loops} de forma bit-idéntica cuando las compuertas están
+apagadas. La validación exige $b + e < n$, $k \ge 2$ cuando se fijan $b$, $e$
+o las compuertas, y rechaza la combinación con \texttt{mhc.hyperloop} (que
+tiene su propia partición inicio/fin). La partición está implementada para el
+encoder/decoder de texto; las clases ViT y audio rechazan $b, e > 0$.
+
+\subsection{Actualizaciones progresivas con compuerta (damp gates)}
+
+Sobrescribir el stream residual por completo entre iteraciones hace explotar
+la norma de las activaciones porque las capas posteriores reciben
+representaciones fuera de la escala con la que fueron entrenadas. GLM-5.4
+añade una compuerta independiente por token en cada iteración
+(\texttt{model.loop.damp\_gates: true}); el bloque en bucle reescribe su
+actualización candidata proporcionalmente en lugar de por completo:
+\begin{equation}
+x^{(c+1)} \;=\; x^{(c)} + \sigma\!\bigl(W_c\,x^{(c)} + b_c\bigr) \odot
+\bigl(\mathcal{F}_{\text{núcleo}}(x^{(c)}) - x^{(c)}\bigr),
+\qquad c = 0,\dots,k-1,
+\end{equation}
+donde $\mathcal{F}_{\text{núcleo}}$ es el bloque central compartido,
+$U_c = \operatorname{Linear}(\text{hidden}, \text{hidden})$ añade
+$W_c \in \mathbb{R}^{H\times H}$ y sesgo $b_c \in \mathbb{R}^H$ por ciclo, y
+$\odot$ es elemento a elemento. Tras el entrenamiento las compuertas se
+reparten el trabajo: la pasada~1 escribe de forma conservadora (manteniendo
+las escalas estables mientras construye contexto global) y la pasada~2 abre la
+compuerta y escribe actualizaciones completas; las compuertas también leen la
+dificultad del token. El coste en parámetros es $k\,H\,(H+1)$
+($75\,497\,472$ con $H = 6144$, $k = 2$). Las compuertas son capas
+\texttt{nn.Linear} fp32 normales (nunca cuantizadas con BitNet) y se
+categorizan en el bloque de parámetros \texttt{residual}.
+
+\subsection{Caché KV híbrida y reutilización del índice disperso (receta de referencia)}
+
+El informe de GLM-5.4 describe otros dos arreglos de inferencia que mantienen
+barato el bucle a 1M de contexto: (i) una \emph{caché KV híbrida}, donde la
+pasada~1 conserva su KV disperso (top-$k$ de DSA) y la pasada~2 recibe solo su
+propia ventana deslizante de KV recién generado
+(\texttt{loop\_swa\_window = 128}), atendiendo a ambos flujos en las mismas
+posiciones; y (ii) \emph{reutilización del índice disperso}, donde la pasada~2
+reutiliza los índices top-$k$ del indexer producidos en la pasada~1 en lugar de
+recalcularlos. Este código implementa la topología del bucle y las compuertas;
+la caché KV híbrida entre ciclos y la reutilización del índice entre ciclos se
+documentan como limitación conocida (cada capa lógica conserva su propio slot
+de caché, identificado por el índice de capa lógica).
+
+\subsection{DeepSeek Sparse Attention (DSA)}
+
+DSA \citep{deepseekv32_2025} mantiene el tronco de Multi-Head Latent Attention
+de DeepSeek-V2/V3 \citep{deepseek2024v2} y añade un \emph{indexer lightning}
+ligero que selecciona qué claves atiende cada consulta. Por token $x$:
+\begin{align}
+q_{\text{resid}} &= \operatorname{RMSNorm}\!\bigl(W_{DQ}\,x\bigr), &
+q &= W_{UQ}\,q_{\text{resid}}, \\
+c_{KV},\; k_{\text{rope}} &= \operatorname{split}\!\bigl(W_{DKV}\,x\bigr), &
+c_{KV} &\leftarrow \operatorname{RMSNorm}(c_{KV}), \\
+k_{\text{nope}},\; v &= \operatorname{split}\!\bigl(W_{UKV}\,c_{KV}\bigr), &
+k &= \bigl[k_{\text{nope}},\; \operatorname{expand}(k_{\text{rope}})\bigr].
+\end{align}
+RoPE se aplica solo al slice $d_{\text{rope}} = 64$ de $q$ y $k_{\text{rope}}$;
+las frecuencias se calculan sobre $d_{\text{rope}}$ (no sobre el ancho de
+cabeza global del modelo). El indexer posee sus propias proyecciones
+$W^{I}_{Q}: r_q \to n_i d_i$, $W^{I}_{K}: H \to d_i$ con LayerNorm sobre $d_i$,
+y un vector de pesos por consulta $w = W^{I}_{W} x \in \mathbb{R}^{n_i}$. Su
+puntuación de relevancia es
+\begin{equation}
+I_{t,s} \;=\; \sum_{h=1}^{n_i} w_{t,h}\,
+\operatorname{ReLU}\!\left(\frac{q^{I}_{t,h}\cdot k^{I}_{s}}{\sqrt{d_i}}\right),
+\qquad
+J_t \;=\; \operatorname{TopK}_{s \le t}\bigl(I_{t,s},\, k_{\text{idx}}\bigr),
+\end{equation}
+y la atención softmax principal se restringe a las claves seleccionadas $J_t$
+(más la posición propia de la consulta). Con $k_{\text{idx}} \ge T$ se
+seleccionan todas las claves causales y la capa se reduce a MLA causal denso.
+El indexer se ejecuta bajo \texttt{torch.no\_grad()} por defecto
+(\texttt{indexer\_freeze: true}); la pérdida opcional de alineación KL
+$\mathrm{KL}\bigl(p_{\text{principal}} \,\|\, \operatorname{softmax}(I)\bigr)$
+ponderada por \texttt{kl\_loss\_weight} se expone como
+\texttt{last\_kl\_alignment\_loss} (mismo contrato que \texttt{msa}).
+
+\paragraph{Grupos de indexer compartidos entre capas.}
+Siguiendo \citep{crosslayer_topk_2026}, un grupo de $g$ capas \texttt{dsa}
+consecutivas comparte una selección top-$k$: la primera capa del grupo ejecuta
+el indexer (\emph{full}) y las $g-1$ restantes (\emph{shared}) reutilizan sus
+índices mediante el contexto por pasada que propaga \texttt{HybridLayer}.
+GLM-5.4 usa $g = 4$ (capas 0--2 full, luego una full + tres shared
+repetidamente); una capa no \texttt{dsa} reinicia el grupo.
+
+\subsection{Configuración e integración de GLM-5.4}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Hiperparámetros de GLM-5.4 (\texttt{glm\_loop\_text}) y su mapeo en
+\texttt{configs/glm\_5\_4.yaml}.}
+\label{tab:glm54-config}
+\begin{tabular}{lll}
+\toprule
+Grupo & GLM-5.4 & YAML \\
+\midrule
+Dimensiones & $H = 6144$, $n = 78$, $n_H = 64$, $V = 154\,880$ & \texttt{dims.*} \\
+Bucle & 26 / 28 $\times 2$ / 24, compuertas & \texttt{loop.begin\_layers}, \texttt{loop.end\_layers}, \texttt{dims.num\_loops}, \texttt{loop.damp\_gates} \\
+Bucle & \texttt{loop\_swa\_window = 128} & no implementado (limitación) \\
+MLA & $r_q = 2048$, $r_{KV} = 512$, $d_{\text{nope}} = 192$, $d_{\text{rope}} = 64$, $d_v = 256$ & \texttt{attention.dsa.*} \\
+Indexer & $n_i = 32$, $d_i = 128$, $k_{\text{idx}} = 2048$, grupo 4 & \texttt{attention.dsa.index\_*} \\
+MoE & 256 enrutados + 1 compartido, top-8, ancho 2048 & \texttt{moe.*} \\
+MoE reglas & sigmoide, \texttt{noaux\_tc}, $g = 2.5$, 3 capas densas & \texttt{moe.router/balancing/layout} \\
+FFN & ancho denso $12\,288$, SwiGLU & \texttt{ffn.*} \\
+Norm / PE & RMSNorm $\varepsilon = 10^{-5}$; RoPE $\theta = 8\times 10^{6}$ & \texttt{norm.eps}, \texttt{rope.base} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Inventario de parámetros por capa \texttt{dsa}.}
+Con $H$, $r_q$, $r_{KV}$, $n_H$, $d_{\text{nope}}$, $d_{\text{rope}}$,
+$d_v$, $n_i$, $d_i$:
+\begin{align*}
+P_{\text{tronco}} &= H r_q + r_q + r_q n_H (d_{\text{nope}} + d_{\text{rope}})
+ + H (r_{KV} + d_{\text{rope}}) + r_{KV}
+ + r_{KV} n_H (d_{\text{nope}} + d_v) + n_H d_v H,\\
+P_{\text{indexer}} &= r_q n_i d_i + H d_i + 2 d_i + H n_i
+ \qquad\text{(solo capas full).}
+\end{align*}
+Con los anchos de GLM-5.4 son $165\,022\,208 + 9\,371\,904 = 174\,394\,112$
+parámetros por capa full (las capas shared llevan solo el tronco).
+
+\paragraph{Mapeo al código.} Ejemplos: \path{configs/glm_5_4.yaml} (preset
+750B) y \path{configs/examples/decoder_glm_5_4_loop.yaml} (decoder diminuto
+probado en CI). Claves del schema: \texttt{model.loop.*} y
+\texttt{attention.dsa.*}; la spec del registro declara \texttt{dsa} con un
+\texttt{CacheSpec} de KV latente cuya rama incremental aún no está
+implementada (la capa cae a la ruta de recómputo completo, D5).
+Limitaciones: sin caché KV híbrida del bucle ni reutilización de índice entre
+ciclos; el slice RoPE usa el emparejamiento no intercalado del repositorio
+(\texttt{rope\_interleave} no está modelado); MTP, la torre de visión y MXFP8
+quedan fuera de alcance.

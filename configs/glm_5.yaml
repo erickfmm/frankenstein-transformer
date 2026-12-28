@@ -40,7 +40,9 @@ model:
   bitnet:
     enabled: false
   ffn:
-    hidden_size: 2048
+    # Dense-layer intermediate width (zai-org/GLM-5.4 config.json:
+    # intermediate_size=12288); the 2048 width belongs to the MoE experts.
+    hidden_size: 12288
     activation: swiglu
 training:
   task: mlm

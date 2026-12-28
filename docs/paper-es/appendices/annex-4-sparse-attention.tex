@@ -3,7 +3,7 @@
 
 \subsubsection{Resumen Ejecutivo}
 
-Los mecanismos de atención dispersa abordan la prohibitiva complejidad computacional y de memoria $\mathcal{O}(n^2)$ de la atención de producto punto escalado estándar al restringir el conjunto de pares clave-valor atendidos. La atención dispersa moderna abarca un rico espacio de diseño distinguido por cuatro dimensiones ortogonales: (i) \textbf{patrón de dispersidad} (geométrico fijo, dependiente de datos o basado en frecuencia), (ii) \textbf{capacidad de entrenamiento} (entrenado de extremo a extremo o solo inferencia), (iii) \textbf{unidad de dispersidad} (tokens individuales, ventanas locales o bloques), y (iv) \textbf{mecanismo} (enmascaramiento, selección, filtrado o compresión). Esta sección sintetiza doce métodos principales de atención dispersa---Sparse Transformer, Longformer, SWA con sumideros de atención, BigBird, SparseK, NSA, FASA, SpargeAttn, MSA, SparDA, LSA y ProbSparse---proporcionando formulaciones matemáticas, pseudocódigo algorítmico y comparaciones arquitectónicas exhaustivas. Fast Conformer, la variante de contexto limitado del bloque Conformer aumentado con convolución, pertenece a la familia aumentada con convolución y se documenta junto al Conformer en el Anexo~\ref{sec:annex-conformer}.
+Los mecanismos de atención dispersa abordan la prohibitiva complejidad computacional y de memoria $\mathcal{O}(n^2)$ de la atención de producto punto escalado estándar al restringir el conjunto de pares clave-valor atendidos. La atención dispersa moderna abarca un rico espacio de diseño distinguido por cuatro dimensiones ortogonales: (i) \textbf{patrón de dispersidad} (geométrico fijo, dependiente de datos o basado en frecuencia), (ii) \textbf{capacidad de entrenamiento} (entrenado de extremo a extremo o solo inferencia), (iii) \textbf{unidad de dispersidad} (tokens individuales, ventanas locales o bloques), y (iv) \textbf{mecanismo} (enmascaramiento, selección, filtrado o compresión). Esta sección sintetiza trece métodos principales de atención dispersa---Sparse Transformer, Longformer, SWA con sumideros de atención, BigBird, SparseK, NSA, FASA, SpargeAttn, MSA, DSA, SparDA, LSA y ProbSparse---proporcionando formulaciones matemáticas, pseudocódigo algorítmico y comparaciones arquitectónicas exhaustivas. Fast Conformer, la variante de contexto limitado del bloque Conformer aumentado con convolución, pertenece a la familia aumentada con convolución y se documenta junto al Conformer en el Anexo~\ref{sec:annex-conformer}.
 
 \subsubsection{Sparse Transformer: Patrones Estrideados y Fijos Factorizados}
 
@@ -833,9 +833,47 @@ donde $\mathbf{X}_P\in\mathbb{R}^{b\times L_K\times d}$ codifica las posiciones 
     \item \textbf{Limitación}: La dispersidad es del lado de las consultas, así que no reduce el costo del lado de las claves de una \emph{única} consulta---decodificar un token sigue atendiendo toda la caché. El paper define el mecanismo solo para encoders bidireccionales; su segundo ingrediente, DeepNorm ($\alpha_{1..4}=0.81(N^4M)^{1/16}$), es una estrategia de escalado de residuales que vive en la familia de residuales de este código, no en este mezclador.
 \end{itemize}
 
+\subsubsection{DSA (DeepSeek Sparse Attention): tronco MLA con indexer lightning}
+\label{sec:annex-dsa}
+
+DeepSeek Sparse Attention \citep{deepseekv32_2025} mantiene el tronco de
+Multi-Head Latent Attention \citep{deepseek2024v2} y añade un \emph{indexer
+lightning} ligero que selecciona un conjunto top-$k$ de claves por consulta.
+Las ecuaciones completas y la integración en GLM-5.4 están en el
+Apéndice~\ref{sec:annex-loop}; en resumen:
+\[
+I_{t,s} \;=\; \sum_{h=1}^{n_i} w_{t,h}\,
+\operatorname{ReLU}\!\left(\frac{q^{I}_{t,h}\cdot k^{I}_{s}}{\sqrt{d_i}}\right),
+\qquad
+J_t \;=\; \operatorname{TopK}_{s \le t}\bigl(I_{t,s},\, k_{\text{idx}}\bigr),
+\]
+y la atención MLA principal se restringe a las claves seleccionadas $J_t$ (más
+la posición propia de la consulta). Con $k_{\text{idx}} \ge T$ se seleccionan
+todas las claves causales y la capa se reduce a MLA causal denso.
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Complejidad}: $\mathcal{O}(T\,n_i\,d_i)$ para el indexer más
+    $\mathcal{O}(T\,k_{\text{idx}}\,d_h)$ para la atención seleccionada (más
+    las proyecciones MLA expandidas); la caché por token almacena el latente
+    conjunto $c_{KV}$ y las claves del indexer.
+    \item \textbf{Compartición del índice entre capas}: en grupos de $g$ capas
+    consecutivas una capa \emph{full} ejecuta el indexer y las $g-1$
+    \emph{shared} reutilizan sus índices top-$k$
+    \citep{crosslayer_topk_2026}; GLM-5.4 usa $g = 4$.
+    \item \textbf{Entrenamiento}: la selección top-$k$ es discreta, así que la
+    implementación de referencia ejecuta el indexer bajo \texttt{no\_grad()} y
+    lo entrena con una pérdida de alineación KL entre la distribución de
+    atención principal y las puntuaciones del indexer
+    (\texttt{kl\_loss\_weight}, expuesta como
+    \texttt{last\_kl\_alignment\_loss}).
+    \item \textbf{Limitación}: el mixer \texttt{dsa} del repositorio aún no
+    tiene rama incremental de caché (cae a la ruta de recómputo completo, D5)
+    y rota el slice RoPE con el emparejamiento no intercalado.
+\end{itemize}
+
 \subsubsection{Espacio de Diseño y Criterios de Selección}
 
-Los doce métodos de atención dispersa ocupan posiciones complementarias en un espacio de diseño multidimensional:
+Los trece métodos de atención dispersa ocupan posiciones complementarias en un espacio de diseño multidimensional:
 
 \begin{itemize}[leftmargin=*]
     \item \textbf{Patrones geométricos/fijos} (Sparse Transformer, Longformer): Simples de implementar y analizar, pero los patrones no se adaptan al contenido.

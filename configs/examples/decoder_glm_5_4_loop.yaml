@@ -1,0 +1,100 @@
+# Tiny GLM-5.4-shaped Loop Transformer (Z.ai, 2026-11-23):
+#   2-layer prelude | 4-layer looped core x2 | 2-layer coda
+#   = 8 physical / 12 logical layers, damp gates, DSA (MLA + lightning
+#   indexer top-k) in every layer, fine-grained MoE.
+model_class: frankenstein_text_decoder
+model:
+  dims:
+    vocab_size: 50000
+    hidden_size: 256
+    num_layers: 8
+    num_loops: 2
+    num_heads: 8
+    dropout: 0.0
+    layer_pattern:
+    - dsa
+    - dsa
+    - dsa
+    - dsa
+    - dsa
+    - dsa
+    - dsa
+    - dsa
+    mode: decoder
+  loop:
+    begin_layers: 2
+    end_layers: 2
+    damp_gates: true
+  norm:
+    type: rms_norm
+    eps: 1.0e-5
+  positional_encoding: rope
+  positional_encoding_parameters:
+    rope:
+      base: 8000000.0
+    use_pe:
+      dsa_use_pe: true
+  attention:
+    dsa:
+      latent_rank: 64
+      q_lora_rank: 64
+      num_heads: 8
+      qk_nope_head_dim: 16
+      qk_rope_head_dim: 16
+      v_head_dim: 16
+      index_n_heads: 4
+      index_head_dim: 32
+      index_topk: 16
+      indexer_group_size: 2
+  embedding:
+    conv:
+      enabled: false
+  moe:
+    enabled: true
+    num_experts: 8
+    top_k: 2
+    expert_hidden_size: 64
+    router:
+      scoring: sigmoid
+      renormalize: true
+      routed_scaling_factor: 2.5
+    balancing:
+      aux_loss: none
+      bias_update: sign
+      bias_update_rate: 0.001
+    shared:
+      count: 1
+      hidden_size: 64
+    layout:
+      dense_layers: 1
+      every_n_layers: 1
+  bitnet:
+    enabled: false
+  ffn:
+    hidden_size: 512
+    activation: swiglu
+training:
+  task: causal_lm
+  seed: 42
+  batch_size: 2
+  dataloader_workers: 2
+  max_length: 128
+  max_samples: 2000
+  dataset_batch_size: 25000
+  num_workers: 2
+  cache_dir: ./temp_data/v2_dataset_cache
+  optimizer:
+    optimizer_class: adamw
+    parameters:
+      adamw-lr_embeddings: 1e-6
+      adamw-lr_norms: 5e-6
+      adamw-lr_attention: 3e-6
+      adamw-lr_other: 2e-6
+      adamw-wd_embeddings: 0.01
+      adamw-wd_norms: 0.001
+      adamw-wd_attention: 0.01
+      adamw-wd_other: 0.01
+  scheduler_total_steps: 200
+  scheduler_warmup_ratio: 0.1
+  scheduler_type: cosine
+  gradient_log_interval: 10

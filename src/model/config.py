@@ -332,6 +332,22 @@ class ClassificationHeadConfig:
 
 
 @dataclass
+class LoopConfig:
+    """Partial-loop structure (``model.loop``): prelude/core/coda + damp gates.
+
+    ``begin_layers`` leading layers (prelude) and ``end_layers`` trailing
+    layers (coda) run once; the middle block runs ``dims.num_loops`` times
+    with shared weights. ``damp_gates`` adds one per-cycle
+    ``Linear(hidden, hidden)`` gate scaling the looped block's update
+    (GLM-5.4 gated progressive updates).
+    """
+
+    begin_layers: int = 0
+    end_layers: int = 0
+    damp_gates: bool = False
+
+
+@dataclass
 class MhcConfig:
     """Manifold-constrained hyper-connections (``model.mhc``)."""
 
@@ -496,6 +512,7 @@ class FrankensteinModelConfig:
         numerics: Fixed-numerics opt-ins.
         ffn: Feed-forward width/activation block.
         classification_head: Sequence-level classification head.
+        loop: Partial-loop structure (prelude/core/coda) and damp gates.
         mhc: Manifold-constrained hyper-connections.
         residuals: Residual-connection strategy and knobs.
         image: Vision-Transformer block (``image:`` YAML key).
@@ -523,6 +540,7 @@ class FrankensteinModelConfig:
     classification_head: ClassificationHeadConfig = field(
         default_factory=ClassificationHeadConfig
     )
+    loop: LoopConfig = field(default_factory=LoopConfig)
     mhc: MhcConfig = field(default_factory=MhcConfig)
     residuals: ResidualsConfig = field(default_factory=ResidualsConfig)
     image: Optional[ImageConfig] = None
@@ -639,6 +657,7 @@ class FrankensteinModelConfig:
             numerics=_build(NumericsConfig, raw.get("numerics")),
             ffn=_build(FfnConfig, raw.get("ffn")),
             classification_head=_build(ClassificationHeadConfig, raw.get("classification_head")),
+            loop=_build(LoopConfig, raw.get("loop")),
             mhc=_build(MhcConfig, raw.get("mhc")),
             residuals=residuals,
             image=image,
@@ -865,6 +884,69 @@ class FrankensteinModelConfig:
     def moe_layer_count(self) -> int:
         """Return the number of physical layers that run the MoE FFN."""
         return sum(self.moe_layer_mask())
+
+    def dsa_full_indexer_mask(self) -> List[bool]:
+        """Return the per-physical-layer "full indexer" mask for ``dsa``.
+
+        With ``attention.dsa.indexer_group_size = g > 1`` a group of ``g``
+        consecutive ``dsa`` layers shares one top-k selection: the first layer
+        of each group owns the lightning indexer (*full*) and the remaining
+        ``g-1`` (*shared*) reuse its indices. The run restarts at every loop
+        segment boundary (prelude, each middle cycle, coda) and at any
+        non-``dsa`` layer, mirroring the runtime ``LayerContext`` resets. The
+        indexer parameters are only allocated on *full* layers (reference
+        `GlmMoeDsaAttention` behaviour).
+
+        Returns:
+            A list of booleans with one entry per physical layer.
+        """
+        pattern = list(self.dims.layer_pattern or [])
+        n = int(self.dims.num_layers)
+        if not pattern:
+            return [False] * n
+        types = [pattern[i % len(pattern)] for i in range(n)]
+        begin, end = self.loop_partition
+        core_start = n - int(end)
+        group = 1
+        if "dsa" in types:
+            dsa_params = self.attention.get("dsa") or {}
+            group = max(1, int(dsa_params.get("indexer_group_size", 1) or 1))
+        mask = [False] * n
+        run = 0
+        for i, mixer in enumerate(types):
+            if i == begin or i == core_start:
+                run = 0
+            if mixer == "dsa":
+                mask[i] = group <= 1 or (run % group) == 0
+                run += 1
+            else:
+                run = 0
+        return mask
+
+    # ------------------------------------------------------------------
+    # looped-depth helpers
+    # ------------------------------------------------------------------
+    @property
+    def loop_partition(self) -> Tuple[int, int]:
+        """Return ``(begin_layers, end_layers)`` of the looped stack.
+
+        Hyperloop (mHC) owns its own begin/end split; otherwise the partial
+        loop comes from ``model.loop``.
+        """
+        if self.mhc.enabled and self.mhc.hyperloop:
+            return int(self.mhc.hyperloop_begin_layers), int(self.mhc.hyperloop_end_layers)
+        return int(self.loop.begin_layers), int(self.loop.end_layers)
+
+    @property
+    def logical_depth(self) -> int:
+        """Total number of layer passes in one forward.
+
+        ``num_layers + (num_loops - 1) * (num_layers - begin - end)``.
+        With ``begin = end = 0`` this equals ``num_layers * num_loops``.
+        """
+        begin, end = self.loop_partition
+        core = int(self.dims.num_layers) - begin - end
+        return int(self.dims.num_layers) + (int(self.dims.num_loops) - 1) * core
 
     # ------------------------------------------------------------------
     # historical flat-name accessors (structural scalars only)

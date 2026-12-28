@@ -35,7 +35,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..params import mixer_params, use_pe_for
-from ..common import BitLinear
+from ..common import BitLinear, slice_rotary_encoder
 from ...norm import attach_qk_norm
 from ...numerics import module_softmax
 
@@ -125,6 +125,13 @@ class GatedMLAAttention(nn.Module):
                 "gmla supports NoPE (use_nope: true) or rotary positional "
                 f"encodings; got positional_encoding={self.pe_type!r}."
             )
+        # Rotate only the rope slice: frequencies must be computed over
+        # qk_rope_head_dim, not over the model-wide hidden_size // num_heads.
+        self._rope = (
+            slice_rotary_encoder(config, self.qk_rope_head_dim, pos_encoder)
+            if self.use_pe
+            else None
+        )
         attach_qk_norm(self, config, self.qk_dim)
 
     # ------------------------------------------------------------------
@@ -161,8 +168,8 @@ class GatedMLAAttention(nn.Module):
             k_rope = self.uk_rope_proj(c_kv).view(
                 bsz, t, self.num_heads, self.qk_rope_head_dim
             )
-            if self.use_pe and self.pos_encoder is not None:
-                k_rope = self.pos_encoder(
+            if self.use_pe and self._rope is not None:
+                k_rope = self._rope(
                     k_rope.transpose(1, 2),
                     logical_layer_idx=0,
                     position_offset=rope_offset,
@@ -241,7 +248,7 @@ class GatedMLAAttention(nn.Module):
             q_nope, q_rope = torch.split(
                 q, [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1
             )
-            q_rope = self.pos_encoder(
+            q_rope = self._rope(
                 q_rope,
                 logical_layer_idx=logical_layer_idx or 0,
                 position_offset=(cache_position if slot is not None else None),

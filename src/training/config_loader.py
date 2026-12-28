@@ -701,6 +701,23 @@ def load_training_config(path: str) -> LoadedTrainingConfig:
             f"got model_class={model_class}"
         )
 
+    # Partial loops (model.loop.begin/end > 0) are implemented for the text
+    # encoder/decoder only; the ViT and audio forwards always run the whole
+    # stack.
+    if (
+        model_config is not None
+        and model_class in {"frankenstein_vit", "frankenstein_audio"}
+        and (
+            int(model_config.loop.begin_layers) > 0
+            or int(model_config.loop.end_layers) > 0
+        )
+    ):
+        raise ValueError(
+            "model.loop.begin_layers / end_layers (partial loop) is only supported "
+            "for text models (frankenstein_text_encoder / frankenstein_text_decoder); "
+            f"got model_class={model_class}"
+        )
+
     optimizer_data = training_data.get("optimizer")
     if task in {
         "mlm", "causal_lm", "patch_prediction",

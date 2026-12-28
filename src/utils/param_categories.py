@@ -90,8 +90,9 @@ def categorize_param(name: str) -> str:
     ):
         return "mhc"
 
-    # AttnRes residual module (full/block attention over residuals).
-    if "residual" in parts:
+    # AttnRes residual module (full/block attention over residuals) and the
+    # Loop Transformer damp gates (per-cycle residual-stream gates).
+    if "residual" in parts or "loop_damp_gates" in parts:
         return "residual"
 
     # MoE router, shared-expert gate and Mixture-of-Depths depth router.

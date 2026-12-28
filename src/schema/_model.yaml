@@ -6,7 +6,8 @@ description: |-
   and layer pattern), `norm` (normalization), `embedding` (factorized embeddings and conv),
   `attention` (per-mixer configuration), `moe`, `bitnet`, `mixture_of_depths`, `ssmax`,
   `numerics` (fixed softmax / cross-entropy), `ffn` (feed-forward), and
-  `classification_head` — plus `mhc` and `residuals`.
+  `classification_head` — plus `loop` (partial-loop prelude/core/coda and
+  damp gates), `mhc` and `residuals`.
 
   **Examples explained:**
   - Typical BERT-base style: `dims.hidden_size=768, dims.num_layers=12, dims.num_heads=12, ffn.hidden_size=3072` — ~110M params, good starting point for MLM pre-training.
@@ -21,7 +22,8 @@ description_es: |-
   (dimensiones núcleo y patrón de capas), `norm` (normalización), `embedding` (embeddings
   factorizados y conv), `attention` (configuración por mixer), `moe`, `bitnet`,
   `mixture_of_depths`, `ssmax`, `numerics` (softmax / cross-entropy corregidos), `ffn`
-  (feed-forward) y `classification_head` — además de `mhc` y `residuals`.
+  (feed-forward) y `classification_head` — además de `loop` (bucle parcial
+  preludio/núcleo/coda y compuertas de amortiguación), `mhc` y `residuals`.
 
   **Ejemplos explicados:**
   - Estilo BERT-base típico: `dims.hidden_size=768, dims.num_layers=12, dims.num_heads=12, ffn.hidden_size=3072` — ~110M params, buen punto de partida para preentrenamiento MLM.
@@ -131,6 +133,8 @@ properties:
     $ref: "_model/_ffn.yaml"
   classification_head:
     $ref: "_model/_classification_head.yaml"
+  loop:
+    $ref: "_model/_loop.yaml"
   mhc:
     $ref: "_model/_mhc.yaml"
   residuals:

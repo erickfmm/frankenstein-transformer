@@ -5,7 +5,7 @@ This document provides a curated set of **31 schema-compliant YAML presets** for
 
 - **25 MLM presets** for continual pretraining (`training.task: mlm`) with full optimizer coverage.
 - **5 SBERT presets** for sentence embedding finetuning (`training.task: sbert`).
-- **4 decoder presets** (`model_class: frankenstein_text_decoder`) for autoregressive causal language models.
+- **5 decoder presets** (`model_class: frankenstein_text_decoder`) for autoregressive causal language models.
 - Coverage includes Spanish-first checkpoints, multilingual fallback models, multiple optimizers, all supported norm types, and all attention block families (legacy, gated, sparse).
 
 All examples are tuned around practical stability on **NVIDIA Tesla P40 (24GB VRAM)**.
@@ -168,6 +168,7 @@ cli_main([
 - `decoder_llama_like.yaml`
 - `decoder_retnet_mamba_like.yaml`
 - `decoder_gated_mixed_adamw.yaml`  ← GLA/DeltaNet/HGRN2 causal decoder
+- `decoder_glm_5_4_loop.yaml`  ← GLM-5.4 Loop Transformer (2/4×2/2, damp gates, DSA on MLA)
 
 ### Convolution-augmented presets (Conformer)
 - `es_arch_conformer_adamw.yaml` — alternating Conformer/standard MLM encoder (paper kernel 32)

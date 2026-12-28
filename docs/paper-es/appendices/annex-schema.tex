@@ -158,6 +158,21 @@ attention.msa.topk\_blocks & int $\ge 1$ & Número de bloques seleccionados por 
 attention.msa.index\_dim & int $\ge 1$ & Dimensionalidad de las cabezas de la Rama de Índice. Por defecto: 64. \\
 attention.msa.kl\_loss\_weight & float $\ge 0$ & Peso de la pérdida de alineación KL para la rama índice MSA. Por defecto: 0.0. \\
 \midrule
+\multicolumn{3}{l}{\textit{model.attention.dsa.*}} \\
+\midrule
+attention.dsa.latent\_rank & int $\ge 1$ o null & Rango del latente KV conjunto del tronco MLA. Por defecto: \texttt{hidden\_size // 2} (GLM-5.4: 512). \\
+attention.dsa.q\_lora\_rank & int $\ge 1$ o null & Cuello de botella LoRA de queries (también alimenta al indexer). Por defecto: \texttt{hidden\_size // 3} (GLM-5.4: 2048). \\
+attention.dsa.num\_heads & int $\ge 1$ o null & Cabezas de atención; sobrescribe \texttt{dims.num\_heads}. \\
+attention.dsa.qk\_nope\_head\_dim & int $\ge 1$ & Ancho de la porción no posicional clave/consulta. Por defecto: 128 (GLM-5.4: 192). \\
+attention.dsa.qk\_rope\_head\_dim & int $\ge 1$ & Ancho de la porción rotatoria clave/consulta (las frecuencias usan este ancho). Por defecto: 64. \\
+attention.dsa.v\_head\_dim & int $\ge 1$ & Ancho de la porción de valores. Por defecto: 128 (GLM-5.4: 256). \\
+attention.dsa.index\_n\_heads & int $\ge 1$ & Cabezas del indexer lightning. Por defecto: 32. \\
+attention.dsa.index\_head\_dim & int $\ge 1$ & Ancho de cabeza del indexer. Por defecto: 128. \\
+attention.dsa.index\_topk & int $\ge 1$ & Presupuesto top-$k$ de tokens por consulta. Por defecto: 2048. \\
+attention.dsa.indexer\_group\_size & int $\ge 1$ & Grupo de indexer compartido entre capas (1 full + $g-1$ shared). Por defecto: 1 (GLM-5.4: 4). \\
+attention.dsa.indexer\_freeze & bool & Ejecuta el indexer bajo \texttt{no\_grad}. Por defecto: \texttt{true}. \\
+attention.dsa.kl\_loss\_weight & float $\ge 0$ & Peso de la pérdida de alineación KL (expuesta como \texttt{last\_kl\_alignment\_loss}). Por defecto: 0.0. \\
+\midrule
 \multicolumn{3}{l}{\textit{model.attention.sparda.*}} \\
 \midrule
 attention.sparda.block\_size & int $\ge 1$ & Tamaño de bloque KV para SparDA. Por defecto: 128. \\
@@ -188,6 +203,12 @@ attention.engram.n\_heads\_per\_ngram & int $\ge 1$ & Número de cabezas hash po
 attention.engram.embed\_dim\_per\_head & int $\ge 1$ & Dimensión de embedding por cabeza hash. \\
 attention.engram.kernel\_size & int $\ge 1$ & Ancho de kernel de convolución depthwise causal para Engram. \\
 attention.engram.seed & int & Semilla aleatoria para multiplicadores hash de N-gramas. \\
+\multicolumn{3}{l}{\textit{model.loop.*}} \\
+\midrule
+loop.begin\_layers & int $\ge 0$ & Capas de preludio, se ejecutan una vez antes del núcleo en bucle (GLM-5.4: 26). Por defecto: 0. \\
+loop.end\_layers & int $\ge 0$ & Capas de coda, se ejecutan una vez tras el núcleo en bucle (GLM-5.4: 24). Por defecto: 0. \\
+loop.damp\_gates & bool & Compuerta sigmoide por token y canal sobre la actualización de cada ciclo. Requiere \texttt{num\_loops} $\ge 2$. Por defecto: \texttt{false}. \\
+\midrule
 \midrule
 \multicolumn{3}{l}{\textit{model.mhc.*}} \\
 \midrule
@@ -289,6 +310,7 @@ probsparse & ProbSparse: selección top-u por dispersidad de consultas con térm
 sparge & SpargeAttn --- poda de bloques en dos etapas; entrenamiento denso, inferencia dispersa & \checkmark & \checkmark \\
 fasa & FASA --- selección de tokens consciente de frecuencia; entrenamiento denso, inferencia dispersa & \checkmark & \checkmark \\
 msa & MiniMax Sparse Attention --- bloques dispersos sobre GQA & \checkmark & \checkmark \\
+dsa & DeepSeek Sparse Attention --- tronco MLA + top-k con indexer lightning, grupos de indexer compartidos & \checkmark & \checkmark \\
 sparda & SparDA --- atención dispersa desacoplada con proyección Forecast & \checkmark & \checkmark \\
 lsa & Latent Sparse Attention --- clustering semántico de claves con selección top-k & \checkmark & \checkmark \\
 fastconformer & Fast Conformer --- ventana de contexto limitado + token global anclado a la cabecera & \checkmark & \checkmark \\

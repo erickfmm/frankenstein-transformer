@@ -60,7 +60,7 @@ Este trabajo no está afiliado \\
 \maketitle
 
 \begin{abstract}
-El diseño transformer se ha fragmentado: la atención abarca bloques recurrentes, dispersos, con compuerta, latentes, con memoria y de pesos rápidos; los optimizadores, más allá de AdamW; compararlo es costoso. Presentamos Frankenstein Transformer, un toolkit CLI basado en configuración que unifica definición, entrenamiento, despliegue e inferencia tras un esquema YAML estricto: 56 mezcladores de secuencia en nueve familias, 39 optimizadores con hiperparámetros por grupo y clases encoder, decoder, Vision Transformer y audio. Su aporte es un contrato de experimentación validado: lo inválido falla antes de entrenar, todo comparte una interfaz y un documento gestiona entrenamiento, exportación cuantizada y constructor web. Las rondas de medición lo ejercitan; la mayor entrena 1{,}653 configuraciones (3{,}668 horas de CPU) cubriendo el atlas completo $54\times54$, 39 optimizadores y 168 ablaciones: la combinación de mezcladores domina el diseño y la pérdida apenas predice la calidad. Cada ronda se publica como informe interactivo con datasets descargables.
+El diseño transformer se ha fragmentado: la atención abarca bloques recurrentes, dispersos, con compuerta, latentes, con memoria y de pesos rápidos; los optimizadores, más allá de AdamW; compararlo es costoso. Presentamos Frankenstein Transformer, un toolkit CLI basado en configuración que unifica definición, entrenamiento, despliegue e inferencia tras un esquema YAML estricto: 57 mezcladores de secuencia en nueve familias, 39 optimizadores con hiperparámetros por grupo y clases encoder, decoder, Vision Transformer y audio. Su aporte es un contrato de experimentación validado: lo inválido falla antes de entrenar, todo comparte una interfaz y un documento gestiona entrenamiento, exportación cuantizada y constructor web. Las rondas de medición lo ejercitan; la mayor entrena 1{,}653 configuraciones (3{,}668 horas de CPU) cubriendo el atlas completo $54\times54$, 39 optimizadores y 168 ablaciones: la combinación de mezcladores domina el diseño y la pérdida apenas predice la calidad. Cada ronda se publica como informe interactivo con datasets descargables.
 \end{abstract}
 
 \tableofcontents
@@ -117,6 +117,7 @@ El diseño transformer se ha fragmentado: la atención abarca bloques recurrente
 \input{appendices/annex-24-harness-experimental}
 \input{appendices/annex-25-experimento-2}
 \input{appendices/annex-26-experimento-3}
+\input{appendices/annex-27-transformador-bucle}
 \input{appendices/annex-schema}
 \input{appendices/annex-summary-tables}
 

@@ -3,8 +3,12 @@
 
 This module hosts :class:`FrankensteinEncoder`, the flagship encoder model.
 It stacks ``num_layers`` :class:`HybridLayer` blocks, each configured by
-``layer_pattern``, and repeats the entire stack ``num_loops`` times (looped
-depth). The logical depth is ``num_layers * num_loops``.
+``layer_pattern``. With ``model.loop.begin_layers`` / ``end_layers``
+(Loop Transformer, GLM-5.4) the leading prelude and trailing coda layers run
+once while the middle block repeats ``num_loops`` times (shared weights,
+optionally gated by ``model.loop.damp_gates``); with both zero the whole stack
+is looped. The logical depth is
+``num_layers + (num_loops - 1) * (num_layers - begin - end)``.
 
 The encoder additionally owns the cross-layer residual state used by the
 Attention Residuals variants (``full_attn``, ``block_attn``). For those
@@ -25,7 +29,7 @@ import torch.nn as nn
 import torch.utils.checkpoint
 
 from .config import FrankensteinModelConfig
-from .hybrid_layer import HybridLayer
+from .hybrid_layer import HybridLayer, LayerContext
 from .moe import aggregate_moe_aux_losses
 from .hyperloop import HyperloopConnections
 from .attention.common import BitLinear
@@ -178,6 +182,21 @@ class FrankensteinEncoder(nn.Module):
             self.mhc_in_proj = nn.Linear(config.dims.hidden_size, n * config.dims.hidden_size)
             self.mhc_out_proj = nn.Linear(n * config.dims.hidden_size, config.dims.hidden_size)
 
+        # ---- Loop Transformer damp gates (model.loop.damp_gates) ----
+        # One per-token, per-channel gate per cycle: the looped core's update
+        # is scaled before it is written back into the residual stream
+        # (gated progressive updates; GLM-5.4). Plain FP nn.Linear, never
+        # BitLinear (tiny matrices, precision-sensitive; same rationale as
+        # the classification head).
+        self.loop_damp_gates: Optional[nn.ModuleList] = None
+        if bool(getattr(config.loop, "damp_gates", False)) and int(config.dims.num_loops) >= 2:
+            self.loop_damp_gates = nn.ModuleList(
+                [
+                    nn.Linear(int(config.dims.hidden_size), int(config.dims.hidden_size))
+                    for _ in range(int(config.dims.num_loops))
+                ]
+            )
+
     def forward(
         self,
         input_ids,
@@ -239,19 +258,12 @@ class FrankensteinEncoder(nn.Module):
             )
         x = self.dropout(x)
 
-        # ---- Middle-cycle partitioning (Hyperloop, arXiv:2604.21254) ----
-        # begin layers | looped middle layers | end layers. Without Hyperloop
-        # the whole stack is the middle block and both guards are 0.
-        n_begin = (
-            int(getattr(self.config.mhc, "hyperloop_begin_layers", 0))
-            if self.use_hyperloop
-            else 0
-        )
-        n_end = (
-            int(getattr(self.config.mhc, "hyperloop_end_layers", 0))
-            if self.use_hyperloop
-            else 0
-        )
+        # ---- Middle-cycle partitioning ----
+        # Hyperloop (arXiv:2604.21254) and the Loop Transformer (GLM-5.4,
+        # model.loop) share the same shape: begin layers | looped middle
+        # layers | end layers. With begin = end = 0 the whole stack is the
+        # middle block (legacy ``num_loops`` recursion).
+        n_begin, n_end = self.config.loop_partition
         n_middle = self.config.dims.num_layers - n_begin - n_end
 
         if self.use_mhc and not self.use_hyperloop:
@@ -261,7 +273,7 @@ class FrankensteinEncoder(nn.Module):
             x = self.mhc_in_proj(x).view(bsz, seq_len, n, dim)
 
         # ---- Residual state init for AttnRes variants ----
-        logical_depth = int(self.config.dims.num_layers) * int(self.config.dims.num_loops)
+        logical_depth = int(self.config.logical_depth)
         self.residual.register_state(num_layers=logical_depth)
         self.residual.reset_state()
         if self.residual.is_attn_res:
@@ -272,13 +284,15 @@ class FrankensteinEncoder(nn.Module):
         mixture_of_depths_selected_fractions = []
         mhc_checkpoint = bool(getattr(self.config.mhc, "checkpoint", False))
 
-        def _run_layers(x_in, layers, idx0):
+        def _run_layers(x_in, layers, idx0, layer_ctx=None):
             """Run a layer slice and dispatch per-layer mHC checkpointing.
 
             Args:
                 x_in: Input stream for the first layer in the slice.
                 layers: The :class:`HybridLayer` objects to run in order.
                 idx0: The logical layer index of the first layer in the slice.
+                layer_ctx: Optional per-cycle :class:`LayerContext` (cross-layer
+                    mixer state such as DSA shared-indexer groups).
 
             Returns:
                 Tuple ``(x_out, next_idx)`` with the updated stream and the
@@ -296,6 +310,7 @@ class FrankensteinEncoder(nn.Module):
                         use_reentrant=False,
                         cache=cache,
                         cache_position=cache_position,
+                        layer_ctx=layer_ctx,
                     )
                 else:
                     x = layer(
@@ -304,6 +319,7 @@ class FrankensteinEncoder(nn.Module):
                         input_ids=input_ids,
                         cache=cache,
                         cache_position=cache_position,
+                        layer_ctx=layer_ctx,
                     )
                 # For AttnRes variants, the depth-wise attention is the
                 # post-layer residual update. The layer has already applied
@@ -324,7 +340,9 @@ class FrankensteinEncoder(nn.Module):
         if self.use_hyperloop:
             hl = self.hyperloop
             # Begin block: plain C-dim layers, run exactly once.
-            x, logical_layer_idx = _run_layers(x, self.layers[:n_begin], logical_layer_idx)
+            x, logical_layer_idx = _run_layers(
+                x, self.layers[:n_begin], logical_layer_idx, LayerContext(cycle=0)
+            )
 
             # Expand by copying: (B, S, C) → (B, S, n, C).
             x = hl.expand(x)
@@ -338,7 +356,7 @@ class FrankensteinEncoder(nn.Module):
                 h_pre, h_post, h_res = hl.mappings(x, loop_idx)
                 block_in = hl.apply_fpre(x, h_pre)
                 block_out, logical_layer_idx = _run_layers(
-                    block_in, middle, logical_layer_idx
+                    block_in, middle, logical_layer_idx, LayerContext(cycle=loop_idx)
                 )
                 x = hl.apply_update(x, block_out, h_post, h_res, loop_idx)
 
@@ -347,11 +365,39 @@ class FrankensteinEncoder(nn.Module):
 
             # End block: plain C-dim layers, run exactly once.
             x, logical_layer_idx = _run_layers(
-                x, self.layers[n_begin + n_middle :], logical_layer_idx
+                x,
+                self.layers[n_begin + n_middle :],
+                logical_layer_idx,
+                LayerContext(cycle=0),
             )
         else:
-            for _ in range(self.config.dims.num_loops):
-                x, logical_layer_idx = _run_layers(x, self.layers, logical_layer_idx)
+            # Loop Transformer forward (GLM-5.4): prelude runs once, the
+            # middle block runs ``num_loops`` times with shared weights, the
+            # coda runs once. With begin = end = 0 this is the legacy
+            # whole-stack recursion, bit-identical when damp gates are off.
+            core = self.layers[n_begin : n_begin + n_middle]
+            x, logical_layer_idx = _run_layers(
+                x, self.layers[:n_begin], logical_layer_idx, LayerContext(cycle=0)
+            )
+            for cycle in range(self.config.dims.num_loops):
+                x_in = x
+                x_out, logical_layer_idx = _run_layers(
+                    x, core, logical_layer_idx, LayerContext(cycle=cycle)
+                )
+                if self.loop_damp_gates is not None:
+                    # Gated progressive update: the candidate update of the
+                    # looped block is written back through a per-token,
+                    # per-channel sigmoid gate.
+                    gate = torch.sigmoid(self.loop_damp_gates[cycle](x_in))
+                    x = x_in + gate * (x_out - x_in)
+                else:
+                    x = x_out
+            x, logical_layer_idx = _run_layers(
+                x,
+                self.layers[n_begin + n_middle :],
+                logical_layer_idx,
+                LayerContext(cycle=0),
+            )
 
         x = self.residual.finalize(x)
 

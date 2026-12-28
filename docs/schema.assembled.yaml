@@ -492,7 +492,9 @@ properties:
 
       `numerics` (fixed softmax / cross-entropy), `ffn` (feed-forward), and
 
-      `classification_head` — plus `mhc` and `residuals`.
+      `classification_head` — plus `loop` (partial-loop prelude/core/coda and
+
+      damp gates), `mhc` and `residuals`.
 
 
       **Examples explained:**
@@ -517,7 +519,9 @@ properties:
 
       `mixture_of_depths`, `ssmax`, `numerics` (softmax / cross-entropy corregidos), `ffn`
 
-      (feed-forward) y `classification_head` — además de `mhc` y `residuals`.
+      (feed-forward) y `classification_head` — además de `loop` (bucle parcial
+
+      preludio/núcleo/coda y compuertas de amortiguación), `mhc` y `residuals`.
 
 
       **Ejemplos explicados:**
@@ -703,7 +707,13 @@ properties:
 
               creates logical layers without increasing parameters. `num_loops=2` with `num_layers=6` behaves
 
-              like 12 layers but with 6-layer parameters. Increases training time linearly.
+              like 12 layers but with 6-layer parameters. Increases training time linearly. With a partial
+
+              loop (`model.loop.begin_layers` / `end_layers`) only the middle block is iterated this many
+
+              times while the prelude and coda run once, so the logical depth is
+
+              `num_layers + (num_loops - 1) * (num_layers - begin_layers - end_layers)`.
 
 
               **Impact:** Increases compute cost without increasing parameter memory. Ideal for compensating
@@ -720,7 +730,13 @@ properties:
 
               crea capas lógicas sin aumentar parámetros. `num_loops=2` con `num_layers=6` se comporta como
 
-              12 capas pero con parámetros de 6. Aumenta el tiempo de entrenamiento linealmente.
+              12 capas pero con parámetros de 6. Aumenta el tiempo de entrenamiento linealmente. Con un bucle
+
+              parcial (`model.loop.begin_layers` / `end_layers`) solo el bloque intermedio se itera este
+
+              número de veces mientras el preludio y la coda se ejecutan una vez, así que la profundidad
+
+              lógica es `num_layers + (num_loops - 1) * (num_layers - begin_layers - end_layers)`.
 
 
               **Impacto:** Aumenta el costo de cómputo sin aumentar memoria de parámetros. Ideal para compensar
@@ -930,6 +946,8 @@ properties:
 
               | `msa` | MiniMax Sparse Attention — block-sparse on GQA (paper: arxiv:2606.13392) | ✅ | ✅ |
 
+              | `dsa` | DeepSeek Sparse Attention — MLA trunk + lightning indexer top-k with cross-layer shared indexer groups (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) | ✅ | ✅ |
+
               | `sparda` | SparDA — decoupled sparse attention with a Forecast projection (paper: arxiv:2606.04511) | ✅ | ✅ |
 
               | `kda` | Kimi Delta Attention — channel-wise decay + scalar write gate (paper: arxiv:2510.26692) | ✅ | ✅ |
@@ -1064,6 +1082,8 @@ properties:
 
               | `msa` | MiniMax Sparse Attention — bloques dispersos sobre GQA (paper: arxiv:2606.13392) | ✅ | ✅ |
 
+              | `dsa` | DeepSeek Sparse Attention — tronco MLA + top-k con indexer lightning y grupos de indexer compartidos entre capas (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) | ✅ | ✅ |
+
               | `sparda` | SparDA — atención dispersa desacoplada con proyección Forecast (paper: arxiv:2606.04511) | ✅ | ✅ |
 
               | `kda` | Kimi Delta Attention — decaimiento canalizado + compuerta escalar (paper: arxiv:2510.26692) | ✅ | ✅ |
@@ -1145,6 +1165,7 @@ properties:
               - ccgqa
               - conformer
               - deltanet
+              - dsa
               - engram
               - falcon1
               - falcon1a
@@ -2630,6 +2651,13 @@ properties:
                 title_es: Codificación posicional de deltanet
                 description: Whether `deltanet` consumes the model-wide positional encoding.
                 description_es: Si `deltanet` consume la codificación posicional global.
+              dsa_use_pe:
+                type: boolean
+                default: true
+                title: dsa positional encoding
+                title_es: Codificación posicional de dsa
+                description: Whether `dsa` consumes the model-wide positional encoding.
+                description_es: Si `dsa` consume la codificación posicional global.
               engram_use_pe:
                 type: boolean
                 default: true
@@ -3669,6 +3697,290 @@ properties:
                 - batch
                 - group
                 - layer
+          dsa:
+            type: object
+            additionalProperties: false
+            description: 'Hyperparameters for `dsa` (DeepSeek Sparse Attention on MLA): MLA trunk widths (joint KV latent, query LoRA bottleneck, decoupled NoPE/RoPE, value width) plus the lightning indexer (head count/width, top-k budget, cross-layer shared indexer groups, freeze and KL weight). Only applies when `dsa` appears in `layer_pattern`.
+
+              **References:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) (paper: arxiv:2602.15763)'
+            description_es: 'Hiperparámetros para `dsa` (DeepSeek Sparse Attention sobre MLA): anchos del tronco MLA (latente KV conjunto, cuello de botella LoRA de queries, NoPE/RoPE desacoplados, ancho de valores) más el indexer lightning (número/ancho de cabezas, presupuesto top-k, grupos de indexer compartidos entre capas, congelado y peso KL). Solo aplica cuando `dsa` aparece en `layer_pattern`.
+
+              **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201) (paper: arxiv:2602.15763)'
+            properties:
+              latent_rank:
+                type:
+                - integer
+                - 'null'
+                default: null
+                title: DSA Latent Rank
+                title_es: Rango Latente DSA
+                description: 'Rank of the joint key-value latent `c_KV` of the MLA trunk. GLM-5.4
+
+                  uses 512. `null` (default) uses `hidden_size // 2`.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Rango del latente clave-valor conjunto `c_KV` del tronco MLA.
+
+                  GLM-5.4 usa 512. `null` (por defecto) usa `hidden_size // 2`.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 512
+              q_lora_rank:
+                type:
+                - integer
+                - 'null'
+                default: null
+                title: DSA Query LoRA Rank
+                title_es: Rango LoRA de Queries DSA
+                description: 'Query bottleneck width `W_UQ(W_DQ x)` of the MLA trunk (also feeds
+
+                  the lightning indexer). GLM-5.4 uses 2048. `null` (default) uses
+
+                  `hidden_size // 3`.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Ancho del cuello de botella de queries `W_UQ(W_DQ x)` del tronco MLA
+
+                  (también alimenta el indexer lightning). GLM-5.4 usa 2048. `null`
+
+                  (por defecto) usa `hidden_size // 3`.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 2048
+              num_heads:
+                type:
+                - integer
+                - 'null'
+                default: null
+                title: DSA Number of Heads
+                title_es: Número de Cabezas DSA
+                description: 'Attention-head count, overriding `dims.num_heads`. GLM-5.4 uses 64
+
+                  (equal to `dims.num_heads`).
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Número de cabezas de atención, sobrescribiendo `dims.num_heads`.
+
+                  GLM-5.4 usa 64 (igual a `dims.num_heads`).
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                minimum: 1
+                examples:
+                - 64
+              qk_nope_head_dim:
+                type: integer
+                minimum: 1
+                default: 128
+                title: DSA NoPE Head Width
+                title_es: Ancho de Cabeza NoPE DSA
+                description: 'Width of the non-positional (NoPE) key/query slice per head. GLM-5.4
+
+                  uses 192.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Ancho de la porción no posicional (NoPE) de clave/consulta por
+
+                  cabeza. GLM-5.4 usa 192.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 192
+              qk_rope_head_dim:
+                type: integer
+                minimum: 1
+                default: 64
+                title: DSA RoPE Head Width
+                title_es: Ancho de Cabeza RoPE DSA
+                description: 'Width of the rotary key/query slice per head (rotated by the model
+
+                  positional encoding; the indexer rotates its first
+
+                  `qk_rope_head_dim` dimensions). GLM-5.4 uses 64.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Ancho de la porción rotatoria de clave/consulta por cabeza (rotada
+
+                  por la codificación posicional del modelo; el indexer rota sus
+
+                  primeras `qk_rope_head_dim` dimensiones). GLM-5.4 usa 64.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 64
+              v_head_dim:
+                type: integer
+                minimum: 1
+                default: 128
+                title: DSA Value Head Width
+                title_es: Ancho de Cabeza de Valores DSA
+                description: 'Width of the value slice per head. GLM-5.4 uses 256.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Ancho de la porción de valores por cabeza. GLM-5.4 usa 256.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 256
+              index_n_heads:
+                type: integer
+                minimum: 1
+                default: 32
+                title: DSA Indexer Heads
+                title_es: Cabezas del Indexer DSA
+                description: 'Number of lightning-indexer heads. Each head produces a scalar
+
+                  relevance score per key; the per-key scores are combined with a
+
+                  learned per-query weight vector (`weights_proj`). GLM-5.4 uses 32.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201)'
+                description_es: 'Número de cabezas del indexer lightning. Cada cabeza produce una
+
+                  puntuación escalar de relevancia por clave; las puntuaciones por
+
+                  clave se combinan con un vector de pesos aprendido por consulta
+
+                  (`weights_proj`). GLM-5.4 usa 32.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201)'
+                examples:
+                - 32
+              index_head_dim:
+                type: integer
+                minimum: 1
+                default: 128
+                title: DSA Indexer Head Dim
+                title_es: Dim de Cabeza del Indexer DSA
+                description: 'Indexer head width `d_i` (the key projection is a single shared head
+
+                  normalized with LayerNorm). GLM-5.4 uses 128.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201)'
+                description_es: 'Ancho de cabeza del indexer `d_i` (la proyección de clave es una
+
+                  única cabeza compartida normalizada con LayerNorm). GLM-5.4 usa 128.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2603.12201)'
+                examples:
+                - 128
+              index_topk:
+                type: integer
+                minimum: 1
+                default: 2048
+                title: DSA Indexer Top-k
+                title_es: Top-k del Indexer DSA
+                description: 'Token budget `k` kept per query by the indexer (causal top-k over
+
+                  the indexer scores; clamped to the sequence length). The main MLA
+
+                  attention then attends only to the selected tokens. GLM-5.4 uses
+
+                  2048. With `index_topk >= T` the mixer reduces to dense MLA.
+
+                  **References:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                description_es: 'Presupuesto de tokens `k` que conserva por consulta el indexer
+
+                  (top-k causal sobre las puntuaciones del indexer; recortado a la
+
+                  longitud de secuencia). La atención MLA principal atiende solo a los
+
+                  tokens seleccionados. GLM-5.4 usa 2048. Con `index_topk >= T` el
+
+                  mixer se reduce a MLA denso.
+
+                  **Referencias:** (paper: arxiv:2508.02524) (paper: arxiv:2602.15763)'
+                examples:
+                - 2048
+              indexer_group_size:
+                type: integer
+                minimum: 1
+                default: 1
+                title: DSA Shared Indexer Group Size
+                title_es: Tamaño de Grupo de Indexer Compartido DSA
+                description: 'Cross-layer top-k sharing group (paper: arxiv:2603.12201). `1`
+
+                  (default) gives every `dsa` layer its own indexer. `g > 1` runs the
+
+                  indexer on one layer of every consecutive group of `g` `dsa` layers
+
+                  (1 full + g-1 shared) and reuses its top-k indices in the rest.
+
+                  GLM-5.4 uses 4.
+
+                  **References:** (paper: arxiv:2603.12201) (paper: arxiv:2602.15763)'
+                description_es: 'Grupo de compartición de top-k entre capas (paper: arxiv:2603.12201).
+
+                  `1` (por defecto) da a cada capa `dsa` su propio indexer. `g > 1`
+
+                  ejecuta el indexer en una capa de cada grupo consecutivo de `g` capas
+
+                  `dsa` (1 completa + g-1 compartidas) y reutiliza sus índices top-k en
+
+                  el resto. GLM-5.4 usa 4.
+
+                  **Referencias:** (paper: arxiv:2603.12201) (paper: arxiv:2602.15763)'
+                examples:
+                - 1
+                - 4
+              indexer_freeze:
+                type: boolean
+                default: true
+                title: DSA Indexer Freeze
+                title_es: Congelar Indexer DSA
+                description: 'Run the lightning indexer under `torch.no_grad()` (the reference
+
+                  Transformers implementation runs it frozen and trains the indexer
+
+                  with a separate KL alignment loss). Set to `false` to let the LM loss
+
+                  backpropagate through the top-k scores.
+
+                  **References:** (paper: arxiv:2508.02524)'
+                description_es: 'Ejecuta el indexer lightning bajo `torch.no_grad()` (la
+
+                  implementación de referencia de Transformers lo ejecuta congelado y
+
+                  entrena el indexer con una pérdida de alineación KL separada. `false`
+
+                  permite que la pérdida del LM propague por las puntuaciones top-k.
+
+                  **Referencias:** (paper: arxiv:2508.02524)'
+                examples:
+                - true
+                - false
+              kl_loss_weight:
+                type: number
+                minimum: 0.0
+                default: 0.0
+                title: DSA KL Alignment Weight
+                title_es: Peso de Alineación KL DSA
+                description: 'Weight of the KL alignment loss between the main attention
+
+                  distribution (detached) and the indexer distribution
+
+                  (`KL(p_main || softmax(index_scores))`), exposed as
+
+                  `last_kl_alignment_loss` on the mixer (0.0 disables it). Same
+
+                  contract as `msa.kl_loss_weight`.
+
+                  **References:** (paper: arxiv:2508.02524)'
+                description_es: 'Peso de la pérdida de alineación KL entre la distribución de
+
+                  atención principal (desacoplada) y la del indexer
+
+                  (`KL(p_main || softmax(index_scores))`), expuesta como
+
+                  `last_kl_alignment_loss` en el mixer (0.0 la desactiva). Mismo
+
+                  contrato que `msa.kl_loss_weight`.
+
+                  **Referencias:** (paper: arxiv:2508.02524)'
+                examples:
+                - 0.0
+                - 0.1
           engram:
             type: object
             additionalProperties: false
@@ -9721,6 +10033,160 @@ properties:
             examples:
             - cls
             - gap
+      loop:
+        type: object
+        additionalProperties: false
+        title: Loop Transformer Block
+        title_es: Bloque Loop Transformer
+        description: 'Partial-loop structure of the looped transformer stack, as in the GLM-5.4
+
+          Loop Transformer (Z.ai, 2026): `begin_layers` leading layers (prelude) and
+
+          `end_layers` trailing layers (coda) run exactly once, while the middle block
+
+          runs `dims.num_loops` times with shared weights. With
+
+          `begin_layers = end_layers = 0` (default) the whole stack is looped and the
+
+          behaviour is identical to the legacy `num_loops` recursion. `damp_gates`
+
+          adds one per-token, per-channel gate per cycle that scales the looped
+
+          block''s update before it is written back into the residual stream (gated
+
+          progressive updates).
+
+          **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+        description_es: 'Estructura de bucle parcial de la pila transformer en bucle, como en el Loop
+
+          Transformer de GLM-5.4 (Z.ai, 2026): las `begin_layers` capas iniciales
+
+          (preludio) y las `end_layers` capas finales (coda) se ejecutan exactamente
+
+          una vez, mientras que el bloque intermedio se ejecuta `dims.num_loops` veces
+
+          con pesos compartidos. Con `begin_layers = end_layers = 0` (por defecto) se
+
+          recorre toda la pila en bucle y el comportamiento es idéntico a la recursión
+
+          clásica de `num_loops`. `damp_gates` añade una compuerta por token y canal y
+
+          por ciclo que escala la actualización del bloque en bucle antes de
+
+          reescribirla en el stream residual (actualizaciones progresivas con
+
+          compuerta).
+
+          **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+        properties:
+          begin_layers:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Loop Prelude Layers
+            title_es: Capas de Preludio del Bucle
+            description: 'Number of leading physical layers that run exactly once before the
+
+              looped middle block (the "prelude"; GLM-5.4 uses 26). Only meaningful
+
+              when `dims.num_loops >= 2`; must leave at least one middle layer
+
+              (`begin_layers + end_layers < dims.num_layers`). Incompatible with
+
+              `mhc.hyperloop: true`, which owns its own begin/end split.
+
+              **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+            description_es: 'Número de capas físicas iniciales que se ejecutan exactamente una vez
+
+              antes del bloque intermedio en bucle (el "preludio"; GLM-5.4 usa 26).
+
+              Solo tiene sentido cuando `dims.num_loops >= 2`; debe quedar al menos una
+
+              capa intermedia (`begin_layers + end_layers < dims.num_layers`).
+
+              Incompatible con `mhc.hyperloop: true`, que tiene su propia partición
+
+              inicio/fin.
+
+              **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+            examples:
+            - 0
+            - 26
+          end_layers:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Loop Coda Layers
+            title_es: Capas de Coda del Bucle
+            description: 'Number of trailing physical layers that run exactly once after the
+
+              looped middle block (the "coda"; GLM-5.4 uses 24). Only meaningful when
+
+              `dims.num_loops >= 2`; must leave at least one middle layer
+
+              (`begin_layers + end_layers < dims.num_layers`). Incompatible with
+
+              `mhc.hyperloop: true`.
+
+              **References:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+            description_es: 'Número de capas físicas finales que se ejecutan exactamente una vez
+
+              después del bloque intermedio en bucle (la "coda"; GLM-5.4 usa 24). Solo
+
+              tiene sentido cuando `dims.num_loops >= 2`; debe quedar al menos una capa
+
+              intermedia (`begin_layers + end_layers < dims.num_layers`). Incompatible
+
+              con `mhc.hyperloop: true`.
+
+              **Referencias:** (paper: arxiv:2311.12424) (paper: arxiv:2602.15763)'
+            examples:
+            - 0
+            - 24
+          damp_gates:
+            type: boolean
+            default: false
+            title: Loop Damp Gates
+            title_es: Compuertas de Amortiguación del Bucle
+            description: 'Enable the per-cycle damp gates of the Loop Transformer (gated
+
+              progressive updates): each cycle `c` owns one `Linear(hidden, hidden)`
+
+              with bias whose sigmoid gate scales the looped block''s update before it
+
+              is written back, `x <- x + sigmoid(W_c x + b_c) * (Block(x) - x)`.
+
+              Prevents activation-norm blow-up across iterations and lets pass 1 write
+
+              conservatively while pass 2 opens the gate. Requires
+
+              `dims.num_loops >= 2`. Adds `num_loops * hidden_size * (hidden_size + 1)`
+
+              parameters.
+
+              **References:** (paper: arxiv:2602.15763)'
+            description_es: 'Activa las compuertas de amortiguación por ciclo del Loop Transformer
+
+              (actualizaciones progresivas con compuerta): cada ciclo `c` posee un
+
+              `Linear(hidden, hidden)` con sesgo cuya compuerta sigmoide escala la
+
+              actualización del bloque en bucle antes de reescribirla,
+
+              `x <- x + sigmoid(W_c x + b_c) * (Block(x) - x)`. Evita la explosión de
+
+              la norma de activaciones entre iteraciones y permite que el paso 1
+
+              escriba de forma conservadora mientras el paso 2 abre la compuerta.
+
+              Requiere `dims.num_loops >= 2`. Añade
+
+              `num_loops * hidden_size * (hidden_size + 1)` parámetros.
+
+              **Referencias:** (paper: arxiv:2602.15763)'
+            examples:
+            - true
+            - false
       mhc:
         type: object
         additionalProperties: false

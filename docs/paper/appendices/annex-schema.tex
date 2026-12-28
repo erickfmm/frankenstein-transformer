@@ -158,6 +158,21 @@ attention.msa.topk\_blocks & int $\ge 1$ & Number of blocks selected per GQA gro
 attention.msa.index\_dim & int $\ge 1$ & Dimensionality of Index Branch heads. Default: 64. \\
 attention.msa.kl\_loss\_weight & float $\ge 0$ & Weight of KL alignment loss for MSA index branch. Default: 0.0. \\
 \midrule
+\multicolumn{3}{l}{\textit{model.attention.dsa.*}} \\
+\midrule
+attention.dsa.latent\_rank & int $\ge 1$ or null & Joint KV latent rank of the MLA trunk. Default: \texttt{hidden\_size // 2} (GLM-5.4: 512). \\
+attention.dsa.q\_lora\_rank & int $\ge 1$ or null & Query LoRA bottleneck (also feeds the indexer). Default: \texttt{hidden\_size // 3} (GLM-5.4: 2048). \\
+attention.dsa.num\_heads & int $\ge 1$ or null & Attention heads; overrides \texttt{dims.num\_heads}. \\
+attention.dsa.qk\_nope\_head\_dim & int $\ge 1$ & Non-positional key/query slice width. Default: 128 (GLM-5.4: 192). \\
+attention.dsa.qk\_rope\_head\_dim & int $\ge 1$ & Rotary key/query slice width (rotary frequencies use this width). Default: 64. \\
+attention.dsa.v\_head\_dim & int $\ge 1$ & Value slice width. Default: 128 (GLM-5.4: 256). \\
+attention.dsa.index\_n\_heads & int $\ge 1$ & Lightning-indexer heads. Default: 32. \\
+attention.dsa.index\_head\_dim & int $\ge 1$ & Indexer head width. Default: 128. \\
+attention.dsa.index\_topk & int $\ge 1$ & Top-$k$ token budget per query. Default: 2048. \\
+attention.dsa.indexer\_group\_size & int $\ge 1$ & Cross-layer shared-indexer group (1 full + $g-1$ shared). Default: 1 (GLM-5.4: 4). \\
+attention.dsa.indexer\_freeze & bool & Run the indexer under \texttt{no\_grad}. Default: \texttt{true}. \\
+attention.dsa.kl\_loss\_weight & float $\ge 0$ & Weight of the KL alignment loss (exposed as \texttt{last\_kl\_alignment\_loss}). Default: 0.0. \\
+\midrule
 \multicolumn{3}{l}{\textit{model.attention.sparda.*}} \\
 \midrule
 attention.sparda.block\_size & int $\ge 1$ & KV block size for SparDA. Default: 128. \\
@@ -188,6 +203,12 @@ attention.engram.n\_heads\_per\_ngram & int $\ge 1$ & Number of hash heads per N
 attention.engram.embed\_dim\_per\_head & int $\ge 1$ & Embedding dimension per hash head. \\
 attention.engram.kernel\_size & int $\ge 1$ & Causal depthwise conv kernel width for Engram. \\
 attention.engram.seed & int & Random seed for N-gram hash multipliers. \\
+\multicolumn{3}{l}{\textit{model.loop.*}} \\
+\midrule
+loop.begin\_layers & int $\ge 0$ & Prelude layers, run once before the looped core (GLM-5.4: 26). Default: 0. \\
+loop.end\_layers & int $\ge 0$ & Coda layers, run once after the looped core (GLM-5.4: 24). Default: 0. \\
+loop.damp\_gates & bool & Per-token, per-channel sigmoid gate on each cycle's update. Requires \texttt{num\_loops} $\ge 2$. Default: \texttt{false}. \\
+\midrule
 \midrule
 \multicolumn{3}{l}{\textit{model.mhc.*}} \\
 \midrule
@@ -290,6 +311,7 @@ probsparse & ProbSparse: query-sparsity top-u selection with relative-position t
 sparge & SpargeAttn --- two-stage block pruning; dense training, sparse inference & \checkmark & \checkmark \\
 fasa & FASA --- frequency-aware token selection; dense training, sparse inference & \checkmark & \checkmark \\
 msa & MiniMax Sparse Attention --- block-sparse on GQA & \checkmark & \checkmark \\
+dsa & DeepSeek Sparse Attention --- MLA trunk + lightning-indexer top-k, shared indexer groups & \checkmark & \checkmark \\
 sparda & SparDA --- decoupled sparse attention with Forecast projection & \checkmark & \checkmark \\
 lsa & Latent Sparse Attention --- semantic key clustering with top-k selection & \checkmark & \checkmark \\
 fastconformer & Fast Conformer --- limited-context window + head-pinned global token & \checkmark & \checkmark \\
